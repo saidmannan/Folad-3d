@@ -125,13 +125,24 @@ try {
   throw error;
 }
 
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
 /* The model and lights never move, so the shadow map is baked on demand instead of every frame. */
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.needsUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
+
+/* Software rasterisers (SwiftShader, llvmpipe, headless CI) render at a few frames per
+   second, so drop the expensive passes there instead of showing a frozen tab. */
+const gl = renderer.getContext();
+const gpuInfo = gl.getExtension('WEBGL_debug_renderer_info');
+const gpuName = gpuInfo ? String(gl.getParameter(gpuInfo.UNMASKED_RENDERER_WEBGL)) : '';
+const lowPower = /swiftshader|llvmpipe|software|basic render/i.test(gpuName);
+if (lowPower) {
+  renderer.setPixelRatio(1);
+  renderer.shadowMap.enabled = false;
+}
 
 const scene = new THREE.Scene();
 
@@ -144,7 +155,7 @@ controls.dampingFactor = 0.075;
 controls.rotateSpeed = 0.85;
 controls.zoomSpeed = 0.9;
 controls.panSpeed = 0.8;
-controls.autoRotate = true;
+controls.autoRotate = !lowPower;
 controls.autoRotateSpeed = 1.1;
 controls.maxPolarAngle = Math.PI * 0.545;
 
@@ -164,7 +175,7 @@ scene.environment = envRT.texture;
 const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
 keyLight.position.set(4, 7, 5);
 keyLight.castShadow = true;
-keyLight.shadow.mapSize.set(2048, 2048);
+keyLight.shadow.mapSize.set(1024, 1024);
 keyLight.shadow.bias = -0.0005;
 keyLight.shadow.normalBias = 0.02;
 scene.add(keyLight);
@@ -534,10 +545,12 @@ if ('ResizeObserver' in window) new ResizeObserver(resize).observe(app);
 
 /* ---------------------------------------------------------------- render */
 
-const clock = new THREE.Clock();
+let lastFrame = performance.now();
 
 renderer.setAnimationLoop(() => {
-  const delta = Math.min(clock.getDelta(), 0.1);
+  const now = performance.now();
+  const delta = Math.min((now - lastFrame) / 1000, 0.1);
+  lastFrame = now;
   if (controls.update()) dirty = true;
   if (mixer) {
     mixer.update(delta);
@@ -556,5 +569,11 @@ canvas.addEventListener('webglcontextlost', (event) => {
 
 /* ------------------------------------------------------------------ boot */
 
+function syncRotateButton() {
+  ui.rotate.classList.toggle('is-active', controls.autoRotate);
+  ui.rotate.setAttribute('aria-pressed', String(controls.autoRotate));
+}
+
+syncRotateButton();
 applyTheme(0);
 loadModel();
