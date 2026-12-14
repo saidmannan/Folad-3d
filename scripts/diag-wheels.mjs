@@ -1,11 +1,15 @@
 import { readFileSync } from 'node:fs';
 
+/*
+ * Local axes of model-light.glb (mesh space, before the node's -90 deg Y rotation):
+ *   x = length (front of the bike at -x), y = up, z = lateral (mirror plane z = 0)
+ * The tyre contact arc of a wheel lies in that wheel's plane, so a plane fit to the
+ * lower band of a wheel gives the wheel plane - and its normal is the axle direction.
+ */
 const glbPath = '/workspace/Folad-3d/public/model-light.glb';
 const buffer = readFileSync(glbPath);
 const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-let offset = 12;
-let json = null;
-let bin = null;
+let offset = 12, json = null, bin = null;
 while (offset < buffer.byteLength) {
   const length = view.getUint32(offset, true);
   const type = view.getUint32(offset + 4, true);
@@ -27,108 +31,69 @@ function readAccessor(index) {
   return copy;
 }
 const P = readAccessor(prim.attributes.POSITION);
-const N = readAccessor(prim.attributes.NORMAL);
-const I = readAccessor(prim.indices);
 const count = P.length / 3;
-const min = [Infinity, Infinity, Infinity];
-const max = [-Infinity, -Infinity, -Infinity];
-for (let i = 0; i < count; i++) for (let k = 0; k < 3; k++) { const v = P[i*3+k]; if (v<min[k]) min[k]=v; if (v>max[k]) max[k]=v; }
-console.log('local bounds', min.map(v=>v.toFixed(3)), max.map(v=>v.toFixed(3)));
-const L = max[0]-min[0];
-const frontLimit = min[0] + L*0.30;
-const rearLimit = max[0] - L*0.30;
 
-function kasaFit(points) {
-  // solve x^2+y^2 = a x + b y + c
-  let Sxx=0,Sxy=0,Syy=0,Sx=0,Sy=0,Sz=0,Sxz=0,Syz=0,n=points.length;
-  for (const [x,y] of points) { const z=x*x+y*y; Sxx+=x*x; Sxy+=x*y; Syy+=y*y; Sx+=x; Sy+=y; Sz+=z; Sxz+=x*z; Syz+=y*z; }
-  // normal equations
-  const A=[[Sxx,Sxy,Sx],[Sxy,Syy,Sy],[Sx,Sy,n]];
-  const B=[Sxz,Syz,Sz];
-  // gaussian elimination
-  for (let c=0;c<3;c++){
-    let p=c; for (let r=c+1;r<3;r++) if (Math.abs(A[r][c])>Math.abs(A[p][c])) p=r;
-    [A[c],A[p]]=[A[p],A[c]]; [B[c],B[p]]=[B[p],B[c]];
-    for (let r=0;r<3;r++){ if (r===c) continue; const f=A[r][c]/A[c][c]; for (let k=c;k<3;k++) A[r][k]-=f*A[c][k]; B[r]-=f*B[c]; }
-  }
-  const a=B[0]/A[0][0], b=B[1]/A[1][1], cc=B[2]/A[2][2];
-  return { cx: a/2, cy: b/2, r: Math.sqrt(cc + (a*a+b*b)/4) };
-}
-
-function pcaSmallest(list) {
-  let cx=0,cy=0,cz=0; for (const i of list){cx+=P[i*3];cy+=P[i*3+1];cz+=P[i*3+2];}
-  cx/=list.length;cy/=list.length;cz/=list.length;
-  let xx=0,xy=0,xz=0,yy=0,yz=0,zz=0;
-  for (const i of list){const dx=P[i*3]-cx,dy=P[i*3+1]-cy,dz=P[i*3+2]-cz;xx+=dx*dx;xy+=dx*dy;xz+=dx*dz;yy+=dy*dy;yz+=dy*dz;zz+=dz*dz;}
-  const n=list.length;
-  const M=[[xx/n,xy/n,xz/n],[xy/n,yy/n,yz/n],[xz/n,yz/n,zz/n]];
-  // jacobi
-  const V=[[1,0,0],[0,1,0],[0,0,1]];
-  const A=M.map(r=>r.slice());
-  for (let s=0;s<50;s++){
-    if (Math.abs(A[0][1])+Math.abs(A[0][2])+Math.abs(A[1][2])<1e-15) break;
-    for (const [p,q] of [[0,1],[0,2],[1,2]]) {
-      if (Math.abs(A[p][q])<1e-18) continue;
-      const th=0.5*Math.atan2(2*A[p][q], A[q][q]-A[p][p]);
-      const c=Math.cos(th), sn=Math.sin(th);
-      const app=A[p][p],aqq=A[q][q],apq=A[p][q];
-      A[p][p]=c*c*app-2*sn*c*apq+sn*sn*aqq;
-      A[q][q]=sn*sn*app+2*sn*c*apq+c*c*aqq;
-      A[p][q]=0;A[q][p]=0;
-      for (let k=0;k<3;k++){ if(k===p||k===q)continue; const akp=A[k][p],akq=A[k][q]; A[k][p]=c*akp-sn*akq;A[p][k]=A[k][p];A[k][q]=sn*akp+c*akq;A[q][k]=A[k][q]; }
-      for (let k=0;k<3;k++){ const vkp=V[k][p],vkq=V[k][q]; V[k][p]=c*vkp-sn*vkq;V[k][q]=sn*vkp+c*vkq; }
+function eigen3(m) {
+  const a = m.map(r => r.slice());
+  const v = [[1,0,0],[0,1,0],[0,0,1]];
+  for (let sweep = 0; sweep < 80; sweep++) {
+    let off = 0;
+    for (let p = 0; p < 3; p++) for (let q = p+1; q < 3; q++) off += a[p][q]*a[p][q];
+    if (off < 1e-24) break;
+    for (let p = 0; p < 3; p++) for (let q = p+1; q < 3; q++) {
+      if (Math.abs(a[p][q]) < 1e-22) continue;
+      const theta = (a[q][q] - a[p][p]) / (2*a[p][q]);
+      const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta*theta + 1));
+      const c = 1/Math.sqrt(t*t + 1), s = t*c;
+      for (let k = 0; k < 3; k++) { const kp = a[k][p], kq = a[k][q]; a[k][p] = c*kp - s*kq; a[k][q] = s*kp + c*kq; }
+      for (let k = 0; k < 3; k++) { const pk = a[p][k], qk = a[q][k]; a[p][k] = c*pk - s*qk; a[q][k] = s*pk + c*qk; }
+      for (let k = 0; k < 3; k++) { const kp = v[k][p], kq = v[k][q]; v[k][p] = c*kp - s*kq; v[k][q] = s*kp + c*kq; }
     }
   }
-  const vals=[A[0][0],A[1][1],A[2][2]];
-  let s=0; for (let i=1;i<3;i++) if (vals[i]<vals[s]) s=i;
-  return { center:[cx,cy,cz], normal:[V[0][s],V[1][s],V[2][s]], values: vals };
+  const idx = [0,1,2].sort((x,y) => a[y][y] - a[x][x]);
+  return idx.map(i => ({ value: a[i][i], vec: [v[0][i], v[1][i], v[2][i]] }));
 }
 
-function measureEnd(label, filter) {
-  const all = [];
-  for (let i=0;i<count;i++) if (filter(P[i*3], P[i*3+1], P[i*3+2])) all.push(i);
-  // circle fit in x,y on lower part
-  let pts = all.filter(i => P[i*3+1] < min[1] + 0.45).map(i => [P[i*3], P[i*3+1]]);
-  let fit = kasaFit(pts);
-  for (let it=0; it<5; it++) {
-    const keep = pts.filter(([x,y]) => Math.abs(Math.hypot(x-fit.cx, y-fit.cy) - fit.r) < 0.05);
-    if (keep.length < 100) break;
-    pts = keep;
-    fit = kasaFit(pts);
-  }
-  // tread band iteration
-  let n = [0,0,1];
-  let band = [];
-  for (let it=0; it<6; it++) {
-    band = [];
-    for (const i of all) {
-      const dx = P[i*3]-fit.cx, dy = P[i*3+1]-fit.cy;
-      const rad = Math.hypot(dx, dy);
-      if (rad < fit.r*0.86 || rad > fit.r*1.03) continue;
-      const along = (P[i*3]-fit.cx)*n[0] + (P[i*3+1]-fit.cy)*n[1] + (P[i*3+2])*n[2];
-      if (Math.abs(along) > 0.09) continue;
-      band.push(i);
+function measureWheel(label, xLo, xHi, bandHeight) {
+  const region = [];
+  let yMin = Infinity;
+  for (let i = 0; i < count; i++) {
+    const x = P[i*3], y = P[i*3+1], z = P[i*3+2];
+    if (x >= xLo && x <= xHi && Math.abs(z) < 0.22) {
+      region.push([x,y,z]);
+      if (y < yMin) yMin = y;
     }
-    if (band.length < 100) break;
-    const res = pcaSmallest(band);
-    n = res.normal;
-    if (n[2] < 0) n = n.map(v=>-v);
   }
-  // width along the axle
-  let lo=Infinity, hi=-Infinity;
-  for (const i of band) { const along = (P[i*3]-fit.cx)*n[0] + (P[i*3+1]-fit.cy)*n[1] + P[i*3+2]*n[2]; if(along<lo)lo=along; if(along>hi)hi=along; }
-  const angle = Math.acos(Math.min(1, Math.abs(n[2])))*180/Math.PI;
-  const yaw = Math.atan2(-n[0], n[2])*180/Math.PI;  // rotation about y (up)
-  const roll = Math.atan2(n[1], n[2])*180/Math.PI;  // rotation about x (length)
-  console.log(`${label}: centre=(${fit.cx.toFixed(3)}, ${fit.cy.toFixed(3)}) R=${fit.r.toFixed(3)} bandPts=${band.length}`);
-  console.log(`   normal=(${n.map(v=>v.toFixed(3)).join(', ')}) angleOffLateral=${angle.toFixed(2)} deg  yaw=${yaw.toFixed(2)} roll=${roll.toFixed(2)}  treadWidth=${((hi-lo)*1000).toFixed(0)} mm`);
-  // lateral extents of the band
-  let zlo=Infinity, zhi=-Infinity;
-  for (const i of band) { if(P[i*3+2]<zlo)zlo=P[i*3+2]; if(P[i*3+2]>zhi)zhi=P[i*3+2]; }
-  console.log(`   band lateral z: ${(zlo*1000).toFixed(0)} .. ${(zhi*1000).toFixed(0)} mm (centre ${((zlo+zhi)/2*1000).toFixed(0)} mm)`);
-  return { n, fit, band };
+  const band = region.filter(p => p[1] < yMin + bandHeight);
+  const c = [0,0,0];
+  for (const p of band) { c[0]+=p[0]; c[1]+=p[1]; c[2]+=p[2]; }
+  for (let k = 0; k < 3; k++) c[k] /= band.length;
+  const m = [[0,0,0],[0,0,0],[0,0,0]];
+  for (const p of band) {
+    const d = [p[0]-c[0], p[1]-c[1], p[2]-c[2]];
+    for (let r = 0; r < 3; r++) for (let s = 0; s < 3; s++) m[r][s] += d[r]*d[s];
+  }
+  for (let r = 0; r < 3; r++) for (let s = 0; s < 3; s++) m[r][s] /= band.length;
+  const e = eigen3(m);
+  let normal = e[2].vec.slice();
+  if (normal[2] < 0) normal = normal.map(v => -v);   // point the axle toward +z
+  // axle must be lateral (0,0,1); report how far off it is, split into yaw and roll
+  const yaw = Math.atan2(normal[0], normal[2]) * 180/Math.PI;
+  const roll = Math.asin(Math.max(-1, Math.min(1, normal[1]))) * 180/Math.PI;
+  const offLat = Math.acos(Math.max(-1, Math.min(1, Math.abs(normal[2])))) * 180/Math.PI;
+  // contact patch: lowest 15 mm of the band, its lateral centre
+  const contact = band.filter(p => p[1] < yMin + 0.015);
+  let zLo = Infinity, zHi = -Infinity, xLoC = Infinity, xHiC = -Infinity;
+  for (const p of contact) { zLo=Math.min(zLo,p[2]); zHi=Math.max(zHi,p[2]); xLoC=Math.min(xLoC,p[0]); xHiC=Math.max(xHiC,p[0]); }
+  console.log(`${label}: band ${band.length} pts, yMin ${yMin.toFixed(3)}`);
+  console.log(`   axle normal (${normal.map(v=>v.toFixed(3)).join(', ')})  offLateral ${offLat.toFixed(2)} deg  (yaw ${yaw.toFixed(2)}, roll ${roll.toFixed(2)})`);
+  console.log(`   contact patch: lateral ${((zHi-zLo)*1000).toFixed(0)} mm centred at ${(((zLo+zHi)/2)*1000).toFixed(1)} mm, x ${xLoC.toFixed(3)}..${xHiC.toFixed(3)}`);
+  console.log(`   eigen: ${e.map(v=>v.value.toExponential(2)).join('  ')}`);
+  return { normal, yMin, centre: c, offLat };
 }
 
-const front = measureEnd('FRONT', (x,y,z) => x < frontLimit && Math.abs(z) < 0.30);
-const rear = measureEnd('REAR', (x,y,z) => x > rearLimit && Math.abs(z) < 0.30);
-console.log('angle between wheel planes:', (Math.acos(Math.min(1,Math.abs(front.n[0]*rear.n[0]+front.n[1]*rear.n[1]+front.n[2]*rear.n[2])))*180/Math.PI).toFixed(2), 'deg');
+const front = measureWheel('FRONT', -0.95, -0.34, 0.13);
+const rear  = measureWheel('REAR ',  0.34,  0.95, 0.13);
+
+const dot = front.normal[0]*rear.normal[0] + front.normal[1]*rear.normal[1] + front.normal[2]*rear.normal[2];
+console.log(`\nangle between front and rear wheel planes: ${(Math.acos(Math.max(-1,Math.min(1,Math.abs(dot))))*180/Math.PI).toFixed(2)} deg`);
