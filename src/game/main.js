@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { straightenFrontEnd } from './frontend-align.js';
 import './style.css';
 
 /* ------------------------------------------------------------------ config */
@@ -263,11 +264,42 @@ blob.rotation.x = -Math.PI / 2;
 blob.position.y = 0.02;
 bike.add(blob);
 
+/*
+ * The asset is modelled with the steering assembly posed mid-turn, which makes the
+ * fork and steering neck read as tilted. Rotate that assembly back onto the frame
+ * (a rigid rotation about the steering axis) before the bike is measured and placed.
+ */
+function alignFrontAssembly(root) {
+  root.traverse((object) => {
+    if (!object.isMesh || !object.geometry) return;
+    const geometry = object.geometry;
+    const position = geometry.getAttribute('position');
+    const index = geometry.getIndex();
+    if (!position || !index) return;
+
+    const normal = geometry.getAttribute('normal');
+    const report = straightenFrontEnd(position.array, normal ? normal.array : null, index.array);
+    if (!report.applied) return;
+
+    position.needsUpdate = true;
+    if (normal) normal.needsUpdate = true;
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+
+    console.info(
+      `[bike] front assembly straightened by ${report.correctionDeg.toFixed(1)} deg ` +
+        `(wheel was ${report.beforeDeg.toFixed(1)} deg off, now ${report.residualDeg.toFixed(1)} deg; ` +
+        `${report.movedComponents}/${report.totalComponents} parts moved)`
+    );
+  });
+}
+
 const loader = new GLTFLoader();
 loader.load(
   MODEL_URL,
   (gltf) => {
     const model = gltf.scene;
+    alignFrontAssembly(model);
     model.scale.setScalar(MODEL_SCALE);
     model.updateWorldMatrix(true, true);
 
