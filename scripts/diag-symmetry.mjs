@@ -26,87 +26,102 @@ function readAccessor(index) {
 }
 const P = readAccessor(prim.attributes.POSITION);
 const count = P.length / 3;
-const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-for (let i = 0; i < count; i++) for (let k = 0; k < 3; k++) { const v = P[i*3+k]; if (v<min[k]) min[k]=v; if (v>max[k]) max[k]=v; }
-console.log('bounds', min.map(v=>v.toFixed(3)), max.map(v=>v.toFixed(3)));
 
-/* ---- spatial hash for nearest-neighbour queries ---- */
-function makeHash(points, cell) {
-  const map = new Map();
-  const key = (i,j,k) => `${i},${j},${k}`;
-  for (const p of points) {
-    const i = Math.floor(p[0]/cell), j = Math.floor(p[1]/cell), k = Math.floor(p[2]/cell);
-    const kk = key(i,j,k);
-    let bucket = map.get(kk);
-    if (!bucket) map.set(kk, bucket = []);
-    bucket.push(p);
-  }
-  return { map, cell, key };
+/* mirrored point cloud of the WHOLE bike (fixed target) */
+const target = [];
+for (let i = 0; i < count; i++) target.push([P[i*3], P[i*3+1], -P[i*3+2]]);
+const CELL = 0.05;
+const hash = new Map();
+const key = (i,j,k) => `${i},${j},${k}`;
+for (const p of target) {
+  const k = key(Math.floor(p[0]/CELL), Math.floor(p[1]/CELL), Math.floor(p[2]/CELL));
+  let b = hash.get(k); if (!b) hash.set(k, b = []); b.push(p);
 }
-function nearestDist(hash, q, cap) {
-  const { map, cell, key } = hash;
-  const i0 = Math.floor(q[0]/cell), j0 = Math.floor(q[1]/cell), k0 = Math.floor(q[2]/cell);
+function nearest(q, cap) {
+  const i0 = Math.floor(q[0]/CELL), j0 = Math.floor(q[1]/CELL), k0 = Math.floor(q[2]/CELL);
   let best = cap;
   for (let r = 0; r <= 2; r++) {
     for (let i = i0-r; i <= i0+r; i++) for (let j = j0-r; j <= j0+r; j++) for (let k = k0-r; k <= k0+r; k++) {
-      const bucket = map.get(key(i,j,k));
-      if (!bucket) continue;
-      for (const p of bucket) {
-        const d = Math.hypot(p[0]-q[0], p[1]-q[1], p[2]-q[2]);
-        if (d < best) best = d;
-      }
+      const b = hash.get(key(i,j,k)); if (!b) continue;
+      for (const p of b) { const d = Math.hypot(p[0]-q[0], p[1]-q[1], p[2]-q[2]); if (d < best) best = d; }
     }
     if (best < cap) break;
   }
   return best;
 }
 
-/* ---- rotation about a raked steering axis through a pivot ---- */
-function rotate(pts, pivot, axis, angle) {
+/* front assembly sample (parts that steer) */
+const pts = [];
+for (let i = 0; i < count; i++) {
+  const x = P[i*3], y = P[i*3+1], z = P[i*3+2];
+  if (x < -0.32 || (y > 0.33 && x < -0.05)) pts.push([x,y,z]);
+}
+const sample = pts.filter((_, i) => i % 4 === 0);
+console.log(`front points ${pts.length} (sample ${sample.length}), target ${target.length}`);
+
+function errorOf(rotated, list) {
+  let total = 0, capped = 0;
+  for (let i = 0; i < list.length; i++) {
+    const d = nearest(rotated[i], 0.10);
+    if (d >= 0.10) capped++;
+    total += Math.min(d, 0.10);
+  }
+  return { mean: total / list.length, capped: capped / list.length };
+}
+
+function rotateList(list, pivot, axis, angle) {
   const c = Math.cos(angle), s = Math.sin(angle);
   const [ux, uy, uz] = axis;
-  return pts.map(([x,y,z]) => {
+  return list.map(([x,y,z]) => {
     const px = x-pivot[0], py = y-pivot[1], pz = z-pivot[2];
     const cx = uy*pz - uz*py, cy = uz*px - ux*pz, cz = ux*py - uy*px;
     const d = ux*px + uy*py + uz*pz;
-    return [pivot[0] + px*c + cx*s + ux*d*(1-c),
-            pivot[1] + py*c + cy*s + uy*d*(1-c),
-            pivot[2] + pz*c + cz*s + uz*d*(1-c)];
+    return [pivot[0]+px*c+cx*s+ux*d*(1-c), pivot[1]+py*c+cy*s+uy*d*(1-c), pivot[2]+pz*c+cz*s+uz*d*(1-c)];
   });
 }
 
-/* ---- front assembly sample: fork, wheel, fender, headlight + handlebar cluster ---- */
-const neckX = -0.30;
-const frontPts = [];
-for (let i = 0; i < count; i += 3) {
-  const x = P[i*3], y = P[i*3+1], z = P[i*3+2];
-  if (x < neckX || (y > 0.30 && x < -0.02)) frontPts.push([x,y,z]);
-}
-console.log('front sample points:', frontPts.length);
+const baseline = errorOf(pts, pts);
+console.log(`as posed: mean ${(baseline.mean*1000).toFixed(1)} mm, unmatched ${(baseline.capped*100).toFixed(0)}%`);
 
-function symmetryError(pts) {
-  const hash = makeHash(pts, 0.04);
-  let total = 0, capped = 0;
-  for (const p of pts) {
-    const d = nearestDist(hash, [p[0], p[1], -p[2]], 0.12);
-    if (d >= 0.12) capped++;
-    total += Math.min(d, 0.12);
+const P0 = [-0.30, 0.381, 0];
+let best = { mean: Infinity };
+for (const rakeDeg of [5,10,15,20,25,30,35,40,45]) {
+  const r = rakeDeg*Math.PI/180;
+  const axis = [Math.sin(r), Math.cos(r), 0];
+  const perp = [Math.cos(r), -Math.sin(r), 0];
+  for (const d of [-0.12,-0.08,-0.04,0,0.04,0.08,0.12]) {
+    const pivot = [P0[0]+perp[0]*d, P0[1]+perp[1]*d, 0];
+    for (let a = -45; a <= 45; a += 5) {
+      const res = errorOf(rotateList(sample, pivot, axis, a*Math.PI/180), sample);
+      if (res.mean < best.mean) best = { rakeDeg, d, angle: a, ...res };
+    }
   }
-  return { mean: total / pts.length, capped: capped / pts.length };
 }
+console.log(`coarse best: rake ${best.rakeDeg} deg, offset ${best.d}, angle ${best.angle} deg -> ${(best.mean*1000).toFixed(1)} mm, unmatched ${(best.capped*100).toFixed(0)}%`);
 
-const base = symmetryError(frontPts);
-console.log(`front assembly symmetry error as posed: mean ${(base.mean*1000).toFixed(1)} mm, ${(base.capped*100).toFixed(0)}% unmatched`);
-
-const pivot = [neckX, 0.381, 0];
-console.log('\n  rake |  best angle | mean err (mm) | unmatched %');
-for (const rakeDeg of [30, 35, 40, 45, 50, 55, 60]) {
-  const r = rakeDeg * Math.PI/180;
-  const axis = [Math.sin(r), Math.cos(r), 0];   // raked back toward +x? sign swept by angle
-  let best = { angle: 0, mean: Infinity, capped: 1 };
-  for (let a = -45; a <= 45; a += 3) {
-    const res = symmetryError(rotate(frontPts, pivot, axis, a*Math.PI/180));
-    if (res.mean < best.mean) best = { angle: a, ...res };
+/* refine */
+let fine = { ...best };
+for (let rakeDeg = best.rakeDeg-6; rakeDeg <= best.rakeDeg+6; rakeDeg += 1) {
+  const r = rakeDeg*Math.PI/180;
+  const axis = [Math.sin(r), Math.cos(r), 0];
+  const perp = [Math.cos(r), -Math.sin(r), 0];
+  for (let d = best.d-0.05; d <= best.d+0.05; d += 0.01) {
+    const pivot = [P0[0]+perp[0]*d, P0[1]+perp[1]*d, 0];
+    for (let a = best.angle-5; a <= best.angle+5; a += 0.5) {
+      const res = errorOf(rotateList(pts, pivot, axis, a*Math.PI/180), pts);
+      if (res.mean < fine.mean) fine = { rakeDeg, d, angle: a, ...res };
+    }
   }
-  console.log(`${String(rakeDeg).padStart(6)} | ${String(best.angle).padStart(11)} | ${(best.mean*1000).toFixed(1).padStart(13)} | ${(best.capped*100).toFixed(0)}`);
 }
+console.log(`fine best:   rake ${fine.rakeDeg} deg, offset ${fine.d.toFixed(2)}, angle ${fine.angle.toFixed(1)} deg -> ${(fine.mean*1000).toFixed(1)} mm, unmatched ${(fine.capped*100).toFixed(0)}%`);
+
+/* verify the winning pose: front wheel plane and contact patch */
+const r = fine.rakeDeg*Math.PI/180;
+const axis = [Math.sin(r), Math.cos(r), 0];
+const perp = [Math.cos(r), -Math.sin(r), 0];
+const pivot = [P0[0]+perp[0]*fine.d, P0[1]+perp[1]*fine.d, 0];
+const moved = rotateList(pts, pivot, axis, fine.angle*Math.PI/180);
+let zlo = Infinity, zhi = -Infinity, ylo = Infinity;
+for (const [x,y,z] of moved) { if (z<zlo) zlo=z; if (z>zhi) zhi=z; if (y<ylo) ylo=y; }
+console.log(`winning pose: lateral span ${((zhi-zlo)*1000).toFixed(0)} mm centred at ${(((zlo+zhi)/2)*1000).toFixed(0)} mm, lowest y ${ylo.toFixed(3)}`);
+console.log(`axis=${axis.map(v=>v.toFixed(3))} pivot=${pivot.map(v=>v.toFixed(3))}`);
