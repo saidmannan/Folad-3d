@@ -128,6 +128,9 @@ try {
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+/* The model and lights never move, so the shadow map is baked on demand instead of every frame. */
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.needsUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 
 const scene = new THREE.Scene();
@@ -144,6 +147,12 @@ controls.panSpeed = 0.8;
 controls.autoRotate = true;
 controls.autoRotateSpeed = 1.1;
 controls.maxPolarAngle = Math.PI * 0.545;
+
+/* only redraw when something actually changed (damping, auto-rotate, resize, UI) */
+let dirty = true;
+controls.addEventListener('change', () => {
+  dirty = true;
+});
 
 /* studio environment for physically based reflections */
 const pmrem = new THREE.PMREMGenerator(renderer);
@@ -225,6 +234,7 @@ function applyTheme(index) {
 
   document.body.classList.toggle('theme-light', theme.light);
   ui.theme.setAttribute('aria-label', `Lighting theme: ${theme.name}. Activate to cycle.`);
+  dirty = true;
   return theme;
 }
 
@@ -296,6 +306,8 @@ function fitToModel() {
   controls.minDistance = distance * 0.18;
   controls.maxDistance = distance * 6;
   controls.update();
+  renderer.shadowMap.needsUpdate = true;
+  dirty = true;
 
   /* ground plane and grid hug the model footprint */
   const floorY = box.min.y - maxDim * 0.0015;
@@ -360,6 +372,9 @@ function onModelLoaded(gltf) {
     mixer = new THREE.AnimationMixer(modelRoot);
     gltf.animations.forEach((clip) => mixer.clipAction(clip).play());
   }
+
+  renderer.shadowMap.needsUpdate = true;
+  dirty = true;
 
   barFill.style.width = '100%';
   overlaySub.textContent = `${MODEL_FILE} · ${fmt.format(Math.round(stats.tris))} triangles`;
@@ -428,6 +443,8 @@ ui.wire.addEventListener('click', () => {
   });
   ui.wire.classList.toggle('is-active', wireframe);
   ui.wire.setAttribute('aria-pressed', String(wireframe));
+  renderer.shadowMap.needsUpdate = true;
+  dirty = true;
   toast(wireframe ? 'Wireframe on' : 'Wireframe off');
 });
 
@@ -437,6 +454,7 @@ ui.grid.addEventListener('click', () => {
   ground.visible = showGrid;
   ui.grid.classList.toggle('is-active', showGrid);
   ui.grid.setAttribute('aria-pressed', String(showGrid));
+  dirty = true;
   toast(showGrid ? 'Grid on' : 'Grid off');
 });
 
@@ -507,6 +525,7 @@ function resize() {
   renderer.setSize(width, height, false);
   camera.aspect = width / Math.max(height, 1);
   camera.updateProjectionMatrix();
+  dirty = true;
 }
 
 resize();
@@ -519,9 +538,15 @@ const clock = new THREE.Clock();
 
 renderer.setAnimationLoop(() => {
   const delta = Math.min(clock.getDelta(), 0.1);
-  controls.update();
-  if (mixer) mixer.update(delta);
-  renderer.render(scene, camera);
+  if (controls.update()) dirty = true;
+  if (mixer) {
+    mixer.update(delta);
+    dirty = true;
+  }
+  if (dirty) {
+    dirty = false;
+    renderer.render(scene, camera);
+  }
 });
 
 canvas.addEventListener('webglcontextlost', (event) => {
