@@ -1,0 +1,13 @@
+{
+  "name": "folad-3d-viewer",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Interactive WebGL viewer for the Folad model-light.glb asset.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "start": "node server.js"
+  }
+}
