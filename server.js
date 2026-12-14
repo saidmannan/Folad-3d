@@ -83,9 +83,16 @@ const server = createServer(async (req, res) => {
     return;
   }
 
-  if (pathname === '/healthz') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ status: 'ok', uptime: Math.round(process.uptime()) }));
+  /* /healthz is often intercepted by the hosting edge, so the app also exposes
+     its own health payload under /api/health. */
+  if (pathname === '/healthz' || pathname === '/api/health') {
+    const body = JSON.stringify({ status: 'ok', uptime: Math.round(process.uptime()) });
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Length': Buffer.byteLength(body),
+      'Cache-Control': 'no-store',
+    });
+    res.end(body);
     return;
   }
 
