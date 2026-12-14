@@ -384,6 +384,23 @@ body {
   transform: translate(-50%, 0);
 }
 
+/* ------------------------------------------------- light theme overrides */
+body.theme-light .brand-text h1 {
+  color: #101a24;
+}
+
+body.theme-light .brand-text p {
+  color: #4d5d6d;
+}
+
+body.theme-light .hint {
+  color: rgba(22, 34, 46, 0.5);
+}
+
+body.theme-light .brand-mark {
+  box-shadow: 0 8px 22px rgba(30, 64, 88, 0.22);
+}
+
 /* ------------------------------------------------------------ responsive */
 @media (max-width: 780px) {
   .brand {
