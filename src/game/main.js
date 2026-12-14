@@ -274,11 +274,15 @@ function alignFrontAssembly(root) {
     if (!object.isMesh || !object.geometry) return;
     const geometry = object.geometry;
     const position = geometry.getAttribute('position');
-    const index = geometry.getIndex();
-    if (!position || !index) return;
+    if (!position) return;
 
     const normal = geometry.getAttribute('normal');
-    const report = straightenFrontEnd(position.array, normal ? normal.array : null, index.array);
+    const index = geometry.getIndex();
+    const report = straightenFrontEnd(
+      position.array,
+      normal ? normal.array : null,
+      index ? index.array : null
+    );
     if (!report.applied) return;
 
     position.needsUpdate = true;
@@ -286,10 +290,12 @@ function alignFrontAssembly(root) {
     geometry.computeBoundingBox();
     geometry.computeBoundingSphere();
 
+    const degrees = (radians) => ((radians * 180) / Math.PI).toFixed(1);
     console.info(
-      `[bike] front assembly straightened by ${report.correctionDeg.toFixed(1)} deg ` +
-        `(wheel was ${report.beforeDeg.toFixed(1)} deg off, now ${report.residualDeg.toFixed(1)} deg; ` +
-        `${report.movedComponents}/${report.totalComponents} parts moved)`
+      `[bike] front assembly straightened ${degrees(report.turnedDeg)} deg about a ` +
+        `${degrees(report.rakeDeg)} deg steering axis: front wheel was ` +
+        `${degrees(report.deviationBefore)} deg off the rear wheel, now ` +
+        `${degrees(report.deviationAfter)} deg (${report.movedVertices} vertices moved)`
     );
   });
 }
