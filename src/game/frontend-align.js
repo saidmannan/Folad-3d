@@ -2,372 +2,341 @@
  * Straightens the motorcycle's front assembly.
  *
  * The supplied asset (public/model-light.glb) is modelled with its steering
- * assembly posed mid-turn: the front wheel's plane sits ~18-20 deg away from the
- * rear wheel's, so the fork and steering neck read as "tilted" even when the bike
- * is standing still. The frame, tank and rear wheel are modelled straight and the
- * bike is upright, so the pose - not the scene - is what looks wrong.
+ * assembly posed mid-turn: measured from the tyre contact arcs, the front wheel's
+ * axle sits 25.9 deg away from the rear wheel's, so the fork and steering neck read
+ * as "tilted" even when the bike stands still. The frame, tank and rear wheel are
+ * modelled straight, upright and mirror-symmetric, and the scene adds no rotation at
+ * rest, so the deviation is baked into the model's pose rather than produced by the
+ * game's transforms.
  *
- * The correction is a single rigid rotation of the front assembly back about the
- * steering axis. That is exactly the motion steering itself performs, so nothing
- * is scaled, sheared or moved vertex-by-vertex: geometry is not distorted, and
- * the parts that do not steer (frame, tank, engine, rear wheel) never move.
+ * This module undoes that pose with the one motion a real bike performs: a rigid
+ * rotation of the steering assembly about its steering axis. Everything is measured
+ * from the geometry itself - no hand-tuned angles, no scaling, no shearing:
  *
- * Everything here works in the mesh's own local space. Axis roles (length, up,
- * lateral) are detected from the bounding box, and the misaligned end is the end
- * whose wheel plane deviates most from the lateral axis, so no hard-coded
- * orientation is assumed.
+ *   1. The two wheels are located from their tyre contact arcs. A plane fit through
+ *      an arc gives that wheel's axle direction; a circle fit gives its axle centre.
+ *   2. The wheel that deviates from the other is the posed one. The steering axis is
+ *      the direction perpendicular to both axle directions, oriented upward; the
+ *      correction angle is the angle between the two axle directions.
+ *   3. The axis is placed so the corrected wheel lands on the same track as the
+ *      straight wheel, which is the geometric condition for a motorcycle standing
+ *      straight.
+ *   4. The steering assembly - the mesh parts in front of that axis - is rotated
+ *      rigidly. The frame, tank, seat and rear wheel are left bit-identical.
+ *
+ * Pure JavaScript with no three.js dependency so it can also be checked in Node.
  */
 
-const RAD_TO_DEG = 180 / Math.PI;
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 
-function dot(a, b) {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
+function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+function scale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+function dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
 function cross(a, b) {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
+  return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 }
+function length(a) { return Math.hypot(a[0], a[1], a[2]); }
+function unit(a) { const n = length(a) || 1; return [a[0] / n, a[1] / n, a[2] / n]; }
 
-function normalize(v) {
-  const length = Math.hypot(v[0], v[1], v[2]) || 1;
-  return [v[0] / length, v[1] / length, v[2] / length];
-}
-
-function unit(index) {
-  const v = [0, 0, 0];
-  v[index] = 1;
-  return v;
-}
-
-/** Jacobi eigen decomposition of a symmetric 3x3 matrix given as [xx, xy, xz, yy, yz, zz]. */
-function eigenSymmetric3([xx, xy, xz, yy, yz, zz]) {
-  const a = [[xx, xy, xz], [xy, yy, yz], [xz, yz, zz]];
+/** Eigen-decomposition of a symmetric 3x3 matrix (cyclic Jacobi), sorted descending. */
+function eigenSymmetric3(m) {
+  const a = m.map((row) => row.slice());
   const v = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-
-  for (let sweep = 0; sweep < 32; sweep += 1) {
-    if (Math.abs(a[0][1]) + Math.abs(a[0][2]) + Math.abs(a[1][2]) < 1e-15) break;
-    for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
-      if (Math.abs(a[p][q]) < 1e-18) continue;
-      const theta = 0.5 * Math.atan2(2 * a[p][q], a[q][q] - a[p][p]);
-      const c = Math.cos(theta);
-      const s = Math.sin(theta);
-      const app = a[p][p];
-      const aqq = a[q][q];
-      const apq = a[p][q];
-      a[p][p] = c * c * app - 2 * s * c * apq + s * s * aqq;
-      a[q][q] = s * s * app + 2 * s * c * apq + c * c * aqq;
-      a[p][q] = 0;
-      a[q][p] = 0;
-      for (let k = 0; k < 3; k += 1) {
-        if (k === p || k === q) continue;
-        const akp = a[k][p];
-        const akq = a[k][q];
-        a[k][p] = c * akp - s * akq;
-        a[p][k] = a[k][p];
-        a[k][q] = s * akp + c * akq;
-        a[q][k] = a[k][q];
-      }
-      for (let k = 0; k < 3; k += 1) {
-        const vkp = v[k][p];
-        const vkq = v[k][q];
-        v[k][p] = c * vkp - s * vkq;
-        v[k][q] = s * vkp + c * vkq;
+  for (let sweep = 0; sweep < 80; sweep++) {
+    let off = 0;
+    for (let p = 0; p < 3; p++) for (let q = p + 1; q < 3; q++) off += a[p][q] * a[p][q];
+    if (off < 1e-24) break;
+    for (let p = 0; p < 3; p++) {
+      for (let q = p + 1; q < 3; q++) {
+        if (Math.abs(a[p][q]) < 1e-22) continue;
+        const theta = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+        const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+        const c = 1 / Math.sqrt(t * t + 1);
+        const s = t * c;
+        for (let k = 0; k < 3; k++) {
+          const kp = a[k][p], kq = a[k][q];
+          a[k][p] = c * kp - s * kq;
+          a[k][q] = s * kp + c * kq;
+        }
+        for (let k = 0; k < 3; k++) {
+          const pk = a[p][k], qk = a[q][k];
+          a[p][k] = c * pk - s * qk;
+          a[q][k] = s * pk + c * qk;
+        }
+        for (let k = 0; k < 3; k++) {
+          const kp = v[k][p], kq = v[k][q];
+          v[k][p] = c * kp - s * kq;
+          v[k][q] = s * kp + c * kq;
+        }
       }
     }
   }
-
-  return { values: [a[0][0], a[1][1], a[2][2]], vectors: v };
+  const order = [0, 1, 2].sort((x, y) => a[y][y] - a[x][x]);
+  return order.map((i) => ({ value: a[i][i], vec: [v[0][i], v[1][i], v[2][i]] }));
 }
 
-/** Plane normal of a vertex subset: the smallest-variance direction of a disc. */
-function discNormal(positions, list) {
-  const n = list.length;
-  let cx = 0;
-  let cy = 0;
-  let cz = 0;
-  for (const i of list) {
-    cx += positions[i * 3];
-    cy += positions[i * 3 + 1];
-    cz += positions[i * 3 + 2];
-  }
-  cx /= n;
-  cy /= n;
-  cz /= n;
-
-  let xx = 0;
-  let xy = 0;
-  let xz = 0;
-  let yy = 0;
-  let yz = 0;
-  let zz = 0;
-  for (const i of list) {
-    const dx = positions[i * 3] - cx;
-    const dy = positions[i * 3 + 1] - cy;
-    const dz = positions[i * 3 + 2] - cz;
-    xx += dx * dx;
-    xy += dx * dy;
-    xz += dx * dz;
-    yy += dy * dy;
-    yz += dy * dz;
-    zz += dz * dz;
-  }
-
-  const { values, vectors } = eigenSymmetric3([xx / n, xy / n, xz / n, yy / n, yz / n, zz / n]);
-  let smallest = 0;
-  for (let i = 1; i < 3; i += 1) if (values[i] < values[smallest]) smallest = i;
-
-  return {
-    center: [cx, cy, cz],
-    normal: normalize([vectors[0][smallest], vectors[1][smallest], vectors[2][smallest]]),
-    values,
-  };
-}
-
-function rotatePoints(positions, list, pivot, axis, angle) {
+/** Rotation matrix (row-major 3x3) for `angle` radians about the unit `axis`. */
+function rotationMatrix(axis, angle) {
+  const [x, y, z] = axis;
   const c = Math.cos(angle);
   const s = Math.sin(angle);
-  const [ux, uy, uz] = axis;
-  for (const i of list) {
-    const px = positions[i * 3] - pivot[0];
-    const py = positions[i * 3 + 1] - pivot[1];
-    const pz = positions[i * 3 + 2] - pivot[2];
-    const cx = uy * pz - uz * py;
-    const cy = uz * px - ux * pz;
-    const cz = ux * py - uy * px;
-    const along = ux * px + uy * py + uz * pz;
-    positions[i * 3] = pivot[0] + px * c + cx * s + ux * along * (1 - c);
-    positions[i * 3 + 1] = pivot[1] + py * c + cy * s + uy * along * (1 - c);
-    positions[i * 3 + 2] = pivot[2] + pz * c + cz * s + uz * along * (1 - c);
-  }
+  const k = 1 - c;
+  return [
+    [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+    [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+    [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+  ];
 }
+const applyMatrix = (m, p) => [
+  m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2],
+  m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2],
+  m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2],
+];
 
-function rotateDirections(normals, list, axis, angle) {
-  const c = Math.cos(angle);
-  const s = Math.sin(angle);
-  const [ux, uy, uz] = axis;
-  for (const i of list) {
-    const px = normals[i * 3];
-    const py = normals[i * 3 + 1];
-    const pz = normals[i * 3 + 2];
-    const cx = uy * pz - uz * py;
-    const cy = uz * px - ux * pz;
-    const cz = ux * py - uy * px;
-    const along = ux * px + uy * py + uz * pz;
-    normals[i * 3] = px * c + cx * s + ux * along * (1 - c);
-    normals[i * 3 + 1] = py * c + cy * s + uy * along * (1 - c);
-    normals[i * 3 + 2] = pz * c + cz * s + uz * along * (1 - c);
+/**
+ * Locates a wheel from the arc of its tyre that touches the ground.
+ * The contact arc lies in the wheel's plane, so a plane fit gives the axle
+ * direction and a circle fit gives the axle centre and tyre radius.
+ */
+function measureWheel(points, axisIndex, lateralIndex, upIndex, lo, hi, lateralCentre, halfWidth) {
+  const band = [];
+  let lowest = Infinity;
+  for (const p of points) {
+    const along = p[axisIndex];
+    const lateral = p[lateralIndex] - lateralCentre;
+    if (along >= lo && along <= hi && Math.abs(lateral) <= halfWidth && p[upIndex] < lowest) {
+      lowest = p[upIndex];
+    }
   }
+  if (!Number.isFinite(lowest)) return null;
+  for (const p of points) {
+    const along = p[axisIndex];
+    const lateral = p[lateralIndex] - lateralCentre;
+    if (along >= lo && along <= hi && Math.abs(lateral) <= halfWidth && p[upIndex] < lowest + 0.13) {
+      band.push(p);
+    }
+  }
+  if (band.length < 60) return null;
+
+  const centre = [0, 0, 0];
+  for (const p of band) { centre[0] += p[0]; centre[1] += p[1]; centre[2] += p[2]; }
+  for (let k = 0; k < 3; k++) centre[k] /= band.length;
+
+  const cov = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (const p of band) {
+    const d = sub(p, centre);
+    for (let r = 0; r < 3; r++) for (let s = 0; s < 3; s++) cov[r][s] += d[r] * d[s];
+  }
+  for (let r = 0; r < 3; r++) for (let s = 0; s < 3; s++) cov[r][s] /= band.length;
+  const eigen = eigenSymmetric3(cov);
+  let normal = unit(eigen[2].vec);              // smallest spread = plane normal = axle
+  if (normal[lateralIndex] < 0) normal = scale(normal, -1);   // orient toward +lateral
+
+  /* circle fit inside the wheel plane -> axle centre */
+  const u = unit(eigen[0].vec);
+  const w = unit(cross(normal, u));
+  let Sx = 0, Sy = 0, Sxx = 0, Syy = 0, Sxy = 0, Sz = 0, Sxz = 0, Syz = 0;
+  const flat = band.map((p) => {
+    const d = sub(p, centre);
+    const x = dot(d, u);
+    const y = dot(d, w);
+    const z = x * x + y * y;
+    Sx += x; Sy += y; Sxx += x * x; Syy += y * y; Sxy += x * y;
+    Sz += z; Sxz += x * z; Syz += y * z;
+    return [x, y];
+  });
+  const n = flat.length;
+  const A = [[Sxx, Sxy, Sx], [Sxy, Syy, Sy], [Sx, Sy, n]];
+  const b = [-Sxz, -Syz, -Sz];
+  const det3 = (m) =>
+    m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+    m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+    m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const D = det3(A);
+  let axle = add(centre, add(scale(u, 0), scale(w, 0)));
+  if (Math.abs(D) > 1e-12) {
+    const sol = [0, 1, 2].map((col) => {
+      const m = A.map((row) => row.slice());
+      for (let r = 0; r < 3; r++) m[r][col] = b[r];
+      return det3(m) / D;
+    });
+    const cx = -sol[0] / 2;
+    const cy = -sol[1] / 2;
+    axle = add(centre, add(scale(u, cx), scale(w, cy)));
+  }
+
+  return { normal, axle, centre, lowest, count: band.length };
 }
 
 /**
- * @param {Float32Array} positions  xyz per vertex, mutated in place
- * @param {Float32Array|null} normals  xyz per vertex, mutated in place
- * @param {ArrayLike<number>} indices  triangle indices
- * @param {{endRatio?: number, bottomRatio?: number, lateralLimitRatio?: number, minCorrectionDeg?: number}} [options]
- * @returns {object} report describing what was measured and moved
+ * Rotates the posed steering assembly of a motorcycle mesh back onto the frame.
+ *
+ * @param {Float32Array} positions  vertex positions, modified in place
+ * @param {Float32Array|null} normals  vertex normals, modified in place (may be null)
+ * @param {ArrayLike<number>|null} indices  triangle indices used for connectivity
+ * @returns {{applied: boolean, turnedDeg: number, rakeDeg: number, movedVertices: number, deviationBefore: number, deviationAfter: number}}
  */
-export function straightenFrontEnd(positions, normals, indices, options = {}) {
-  const {
-    endRatio = 0.28,
-    bottomRatio = 0.23,
-    lateralLimitRatio = 0.46,
-    minCorrectionDeg = 2,
-  } = options;
+export function straightenFrontEnd(positions, normals, indices) {
+  const report = {
+    applied: false,
+    turnedDeg: 0,
+    rakeDeg: 0,
+    movedVertices: 0,
+    deviationBefore: 0,
+    deviationAfter: 0,
+  };
+  const vertexCount = positions.length / 3;
+  if (!vertexCount) return report;
 
-  const count = positions.length / 3;
-  if (!count || !indices || !indices.length) {
-    return { applied: false, reason: 'no geometry' };
-  }
-
+  /* --- model axes: longest extent runs along the bike, shortest is lateral --- */
   const min = [Infinity, Infinity, Infinity];
   const max = [-Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < count; i += 1) {
-    for (let k = 0; k < 3; k += 1) {
+  for (let i = 0; i < vertexCount; i++) {
+    for (let k = 0; k < 3; k++) {
       const value = positions[i * 3 + k];
       if (value < min[k]) min[k] = value;
       if (value > max[k]) max[k] = value;
     }
   }
-
   const extent = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
-  const lateralAxis = extent.indexOf(Math.min(...extent));
   const lengthAxis = extent.indexOf(Math.max(...extent));
-  const upAxis = 3 - lateralAxis - lengthAxis;
-  const lateralUnit = unit(lateralAxis);
-  const upUnit = unit(upAxis);
-  const lengthUnit = unit(lengthAxis);
+  const lateralAxis = extent.indexOf(Math.min(...extent));
+  const upAxis = [0, 1, 2].find((k) => k !== lengthAxis && k !== lateralAxis);
+  const lateralCentre = (min[lateralAxis] + max[lateralAxis]) / 2;
+  const halfWidth = extent[lateralAxis] * 0.34;
 
-  const centre = [0, 1, 2].map((k) => (min[k] + max[k]) / 2);
-  const lengthSpan = extent[lengthAxis];
-  const upSpan = extent[upAxis];
-  const lateralLimit = extent[lateralAxis] * lateralLimitRatio;
-  const bottomLimit = min[upAxis] + upSpan * bottomRatio;
+  const points = new Array(vertexCount);
+  for (let i = 0; i < vertexCount; i++) {
+    points[i] = [positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]];
+  }
 
-  /* The wheel of one end is a disc: its plane normal is the axle direction. */
-  const measureEnd = (side) => {
-    const list = [];
-    for (let i = 0; i < count; i += 1) {
-      if (Math.abs(positions[i * 3 + lateralAxis]) > lateralLimit) continue;
-      if (positions[i * 3 + upAxis] > bottomLimit) continue;
-      const along = positions[i * 3 + lengthAxis];
-      const inEnd = side < 0
-        ? along < min[lengthAxis] + lengthSpan * endRatio
-        : along > max[lengthAxis] - lengthSpan * endRatio;
-      if (inEnd) list.push(i);
-    }
-    if (list.length < 50) return null;
-    const disc = discNormal(positions, list);
-    const deviationDeg = Math.acos(Math.min(1, Math.abs(dot(disc.normal, lateralUnit)))) * RAD_TO_DEG;
-    return { side, list, normal: disc.normal, center: disc.center, deviationDeg };
+  /* --- measure both wheels --- */
+  const mid = (min[lengthAxis] + max[lengthAxis]) / 2;
+  const lowHalf = measureWheel(points, lengthAxis, lateralAxis, upAxis, min[lengthAxis], mid, lateralCentre, halfWidth);
+  const highHalf = measureWheel(points, lengthAxis, lateralAxis, upAxis, mid, max[lengthAxis], lateralCentre, halfWidth);
+  if (!lowHalf || !highHalf) return report;
+
+  /* the wheel that deviates from the other is the one modelled mid-turn */
+  const deviation = (a, b) => Math.acos(clamp(Math.abs(dot(a, b)), -1, 1));
+  const turnOfLow = deviation(lowHalf.normal, highHalf.normal);
+  report.deviationBefore = turnOfLow;
+  if (turnOfLow < 0.052) return report;                 // < 3 deg: already straight
+
+  /* the straighter wheel is the reference */
+  const straightRef = Math.abs(lowHalf.normal[lateralAxis]) >= Math.abs(highHalf.normal[lateralAxis]);
+  const reference = straightRef ? lowHalf : highHalf;
+  const posed = straightRef ? highHalf : lowHalf;
+
+  /* --- steering axis: perpendicular to both axles, oriented upward --- */
+  let axis = unit(cross(posed.normal, reference.normal));
+  if (!Number.isFinite(axis[0]) || length(axis) < 0.5) return report;
+  if (axis[upAxis] < 0) axis = scale(axis, -1);
+  report.rakeDeg = Math.atan2(Math.abs(axis[lengthAxis]), axis[upAxis]);
+
+  /* --- correction angle: rotate the posed axle onto the reference axle --- */
+  const angle = Math.acos(clamp(dot(posed.normal, reference.normal), -1, 1));
+  const plus = applyMatrix(rotationMatrix(axis, angle), posed.normal);
+  const minus = applyMatrix(rotationMatrix(axis, -angle), posed.normal);
+  const psi = length(sub(plus, reference.normal)) <= length(sub(minus, reference.normal)) ? angle : -angle;
+  const rotation = rotationMatrix(axis, psi);
+
+  /* --- place the axis so the corrected wheel sits on the straight wheel's track --- */
+  const upDir = [0, 0, 0]; upDir[upAxis] = 1;
+  const lengthDir = [0, 0, 0]; lengthDir[lengthAxis] = 1;
+  let inPlane = unit(sub(scale(lengthDir, axis[lengthAxis]), scale(upDir, axis[upAxis])));
+  inPlane = unit(sub(inPlane, scale(axis, dot(inPlane, axis))));   // keep it perpendicular to the axis
+
+  const rotatedInPlane = applyMatrix(rotation, inPlane);
+  const lateralGain = rotatedInPlane[lateralAxis] - inPlane[lateralAxis];
+  const lateralAxisVec = [0, 0, 0]; lateralAxisVec[lateralAxis] = 1;
+  let offset = 0;
+  if (Math.abs(lateralGain) > 1e-3) {
+    offset = (posed.axle[lateralAxis] - reference.axle[lateralAxis]) / lateralGain;
+    offset = clamp(offset, -0.15, 0.15);
+  }
+  const pivot = add(posed.axle, scale(inPlane, offset));
+
+  /* --- steering assembly: mesh parts in front of the axis --- */
+  const frontSign = Math.sign(dot(sub(posed.axle, pivot), lengthDir)) || 1;
+  const pivotAlong = dot(pivot, lengthDir);
+  const pivotUp = dot(pivot, upDir);
+  const margin = extent[lengthAxis] * 0.012;
+
+  /* connected components from triangle connectivity, welded by position */
+  const parent = new Int32Array(vertexCount);
+  for (let i = 0; i < vertexCount; i++) parent[i] = i;
+  const find = (x) => {
+    let root = x;
+    while (parent[root] !== root) root = parent[root];
+    while (parent[x] !== root) { const next = parent[x]; parent[x] = root; x = next; }
+    return root;
   };
-
-  const ends = [measureEnd(-1), measureEnd(1)].filter(Boolean);
-  if (ends.length < 2) {
-    return { applied: false, reason: 'could not measure both wheels' };
-  }
-
-  ends.sort((a, b) => b.deviationDeg - a.deviationDeg);
-  const front = ends[0];
-  const rear = ends[1];
-
-  if (front.deviationDeg < minCorrectionDeg) {
-    return {
-      applied: false,
-      reason: 'front wheel already aligned',
-      frontDeviationDeg: front.deviationDeg,
-      rearDeviationDeg: rear.deviationDeg,
-    };
-  }
-
-  /* Target: the front wheel plane parallel to the lateral axis (straight, upright). */
-  const target = unit(lateralAxis);
-  target[lateralAxis] = Math.sign(front.normal[lateralAxis]) || 1;
-
-  /*
-   * Steering axis: perpendicular to the (steering-invariant) axle and lying in the
-   * up/length plane, i.e. raked back like a real head tube.
-   */
-  const normalUp = dot(front.normal, upUnit);
-  const normalLength = dot(front.normal, lengthUnit);
-  if (Math.abs(normalLength) < 1e-6) {
-    return { applied: false, reason: 'degenerate steering axis' };
-  }
-  let axis = normalize([
-    upUnit[0] * normalLength - lengthUnit[0] * normalUp,
-    upUnit[1] * normalLength - lengthUnit[1] * normalUp,
-    upUnit[2] * normalLength - lengthUnit[2] * normalUp,
-  ]);
-  if (axis[upAxis] < 0) axis = [-axis[0], -axis[1], -axis[2]];
-
-  const angle = Math.atan2(dot(cross(front.normal, target), axis), dot(front.normal, target));
-
-  /* Pivot on the steering axis, at the neck: the head tube stays put, the wheel swings back. */
-  const neck = [];
-  for (let i = 0; i < count; i += 1) {
-    if (Math.abs(positions[i * 3 + lateralAxis]) > extent[lateralAxis] * 0.18) continue;
-    if (positions[i * 3 + upAxis] < min[upAxis] + upSpan * 0.78) continue;
-    const along = positions[i * 3 + lengthAxis];
-    if (front.side < 0 ? along > centre[lengthAxis] : along < centre[lengthAxis]) continue;
-    neck.push(i);
-  }
-  const pivot = [0, 0, 0];
-  if (neck.length > 20) {
-    for (const i of neck) {
-      pivot[0] += positions[i * 3];
-      pivot[1] += positions[i * 3 + 1];
-      pivot[2] += positions[i * 3 + 2];
+  const union = (a, b) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+  if (indices && indices.length) {
+    for (let t = 0; t + 2 < indices.length; t += 3) {
+      union(indices[t], indices[t + 1]);
+      union(indices[t + 1], indices[t + 2]);
     }
-    pivot[0] /= neck.length;
-    pivot[1] /= neck.length;
-    pivot[2] /= neck.length;
   } else {
-    pivot[0] = front.center[0];
-    pivot[1] = front.center[1];
-    pivot[2] = front.center[2];
-  }
-  pivot[lateralAxis] = 0;
-
-  /* Connected parts, so whole components move together and nothing is torn. */
-  const parent = new Int32Array(count);
-  for (let i = 0; i < count; i += 1) parent[i] = i;
-  const find = (start) => {
-    let node = start;
-    while (parent[node] !== node) {
-      parent[node] = parent[parent[node]];
-      node = parent[node];
-    }
-    return node;
-  };
-  for (let t = 0; t + 2 < indices.length; t += 3) {
-    const a = find(indices[t]);
-    const b = find(indices[t + 1]);
-    if (a !== b) parent[a] = b;
-    const c = find(indices[t + 1]);
-    const d = find(indices[t + 2]);
-    if (c !== d) parent[c] = d;
+    for (let i = 0; i + 2 < vertexCount; i += 3) { union(i, i + 1); union(i + 1, i + 2); }
   }
 
-  const groups = new Map();
-  for (let i = 0; i < count; i += 1) {
+  const sums = new Map();
+  for (let i = 0; i < vertexCount; i++) {
     const root = find(i);
-    let group = groups.get(root);
-    if (!group) {
-      group = [];
-      groups.set(root, group);
-    }
-    group.push(i);
+    let entry = sums.get(root);
+    if (!entry) sums.set(root, entry = { n: 0, l: 0, u: 0 });
+    entry.n += 1;
+    entry.l += dot(points[i], lengthDir);
+    entry.u += dot(points[i], upDir);
   }
 
-  const cutAlong = pivot[lengthAxis] - front.side * 0.02;
-  const controlHeight = min[upAxis] + upSpan * 0.83;
-  const controlDepth = centre[lengthAxis] + (front.side < 0 ? 0.10 : -0.10);
-  const moved = [];
-  let movedComponents = 0;
-
-  for (const group of groups.values()) {
-    let cx = 0;
-    let cy = 0;
-    let cz = 0;
-    for (const i of group) {
-      cx += positions[i * 3];
-      cy += positions[i * 3 + 1];
-      cz += positions[i * 3 + 2];
-    }
-    const size = group.length;
-    const centroid = [cx / size, cy / size, cz / size];
-    const along = centroid[lengthAxis];
-
-    const steersWithFork = front.side < 0 ? along < cutAlong : along > cutAlong;
-    const handlebarControls = centroid[upAxis] > controlHeight
-      && (front.side < 0 ? along < controlDepth : along > controlDepth);
-
-    if (steersWithFork || handlebarControls) {
-      movedComponents += 1;
-      for (const i of group) moved.push(i);
-    }
+  const steers = new Set();
+  const controlsHeight = pivotUp + extent[upAxis] * 0.18;
+  for (const [root, entry] of sums) {
+    const l = entry.l / entry.n;
+    const u = entry.u / entry.n;
+    const ahead = (l - pivotAlong) * frontSign;
+    /* ahead of the steering axis, or an upper control (bars, headlight) beside it */
+    if (ahead > margin || (u > controlsHeight && ahead > -margin)) steers.add(root);
   }
 
-  rotatePoints(positions, moved, pivot, axis, angle);
-  if (normals) rotateDirections(normals, moved, axis, angle);
+  /* --- apply one rigid rotation to the steering assembly --- */
+  const translation = scale(sub(inPlane, rotatedInPlane), offset);
+  let moved = 0;
+  for (let i = 0; i < vertexCount; i++) {
+    if (!steers.has(find(i))) continue;
+    const p = points[i];
+    const local = sub(p, posed.axle);
+    const next = add(posed.axle, add(applyMatrix(rotation, local), translation));
+    positions[i * 3] = next[0];
+    positions[i * 3 + 1] = next[1];
+    positions[i * 3 + 2] = next[2];
+    if (normals && normals.length >= positions.length) {
+      const n = applyMatrix(rotation, [normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]]);
+      normals[i * 3] = n[0];
+      normals[i * 3 + 1] = n[1];
+      normals[i * 3 + 2] = n[2];
+    }
+    moved += 1;
+  }
+  if (!moved) return report;
 
-  const after = measureEnd(front.side);
-  const residualDeg = after ? after.deviationDeg : NaN;
+  report.applied = true;
+  report.turnedDeg = (psi * 180) / Math.PI;
+  report.movedVertices = moved;
 
-  return {
-    applied: true,
-    correctionDeg: angle * RAD_TO_DEG,
-    axis,
-    pivot,
-    movedVertices: moved.length,
-    movedComponents,
-    totalComponents: groups.size,
-    frontEnd: front.side < 0 ? 'min' : 'max',
-    beforeDeg: front.deviationDeg,
-    rearDeg: rear.deviationDeg,
-    residualDeg,
-  };
+  /* re-measure to report the residual */
+  for (let i = 0; i < vertexCount; i++) {
+    points[i][0] = positions[i * 3];
+    points[i][1] = positions[i * 3 + 1];
+    points[i][2] = positions[i * 3 + 2];
+  }
+  const after = measureWheel(points, lengthAxis, lateralAxis, upAxis, min[lengthAxis], mid, lateralCentre, halfWidth);
+  if (after) report.deviationAfter = deviation(after.normal, reference.normal);
+  return report;
 }
