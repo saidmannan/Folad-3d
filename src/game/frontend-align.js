@@ -296,13 +296,13 @@ export function straightenFrontEnd(positions, normals, indices) {
   }
 
   const steers = new Set();
-  const controlsHeight = pivotUp + extent[upAxis] * 0.18;
+  /* the axis is raked, so "in front of the axis" must be tested at each part's own height */
+  const axisSlope = axis[upAxis] > 1e-6 ? axis[lengthAxis] / axis[upAxis] : 0;
   for (const [root, entry] of sums) {
     const l = entry.l / entry.n;
     const u = entry.u / entry.n;
-    const ahead = (l - pivotAlong) * frontSign;
-    /* ahead of the steering axis, or an upper control (bars, headlight) beside it */
-    if (ahead > margin || (u > controlsHeight && ahead > -margin)) steers.add(root);
+    const axisAlong = pivotAlong + (u - pivotUp) * axisSlope;
+    if ((l - axisAlong) * frontSign > margin) steers.add(root);
   }
 
   /* --- apply one rigid rotation to the steering assembly --- */
