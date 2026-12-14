@@ -33,7 +33,8 @@ const MIME = {
 function cacheControl(pathname) {
   if (pathname.startsWith('/assets/')) return 'public, max-age=31536000, immutable';
   if (pathname.endsWith('.glb') || pathname.endsWith('.gltf')) return 'public, max-age=86400';
-  if (pathname.endsWith('.html') || pathname === '/') return 'no-cache';
+  /* pages (/ and /viewer) have no extension, so they must always be revalidated */
+  if (pathname === '/' || pathname.endsWith('.html') || !extname(pathname)) return 'no-cache';
   return 'public, max-age=3600';
 }
 
