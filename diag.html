@@ -1,0 +1,129 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #10151c; overflow: hidden; }
+      canvas { display: block; width: 100vw; height: 100vh; }
+      #hud { position: fixed; left: 10px; top: 8px; color: #cfe; font: 12px/1.4 monospace; white-space: pre; background: rgba(0,0,0,.45); padding: 4px 8px; border-radius: 4px; }
+      #labels { position: fixed; inset: 0; pointer-events: none; color: #8fa; font: 12px monospace; }
+      #labels span { position: absolute; }
+    </style>
+  </head>
+  <body>
+    <div id="hud">loading…</div>
+    <div id="labels">
+      <span style="left:8px;top:30px">side (+Z) — front at left</span>
+      <span style="left:50%;top:30px">front (-X, head-on)</span>
+      <span style="left:8px;top:52%">top (+Y)</span>
+      <span style="left:50%;top:52%">3/4 front-right</span>
+    </div>
+    <canvas id="c"></canvas>
+    <script type="module">
+      import * as THREE from 'three';
+      import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+      import { straightenFrontEnd } from '/src/game/frontend-align.js';
+
+      const params = new URLSearchParams(location.search);
+      const apply = params.has('apply');
+      const mode = params.get('mode') || 'solid';
+      const hud = document.getElementById('hud');
+
+      const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), antialias: true });
+      renderer.setPixelRatio(Math.min(2, devicePixelRatio || 1));
+      renderer.setSize(innerWidth, innerHeight, false);
+      renderer.setScissorTest(true);
+      renderer.setClearColor(0x10151c, 1);
+
+      const scene = new THREE.Scene();
+      scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
+      const sun = new THREE.DirectionalLight(0xffffff, 2.0);
+      sun.position.set(1.5, 3, 2);
+      scene.add(sun);
+      const fill = new THREE.DirectionalLight(0x99bbff, 1.0);
+      fill.position.set(-2, 1, -2);
+      scene.add(fill);
+
+      const loader = new GLTFLoader();
+      loader.load('/model-light.glb', (gltf) => {
+        let mesh = null;
+        gltf.scene.traverse((o) => { if (!mesh && o.isMesh) mesh = o; });
+        const geo = mesh.geometry;
+        const pos = geo.getAttribute('position');
+        const nor = geo.getAttribute('normal');
+        const idx = geo.getIndex();
+        const original = Float32Array.from(pos.array);
+        let report = null;
+        if (apply) {
+          report = straightenFrontEnd(pos.array, nor ? nor.array : null, idx ? idx.array : null);
+          pos.needsUpdate = true;
+          if (nor) nor.needsUpdate = true;
+        }
+        mesh.position.set(0, 0, 0);
+        mesh.quaternion.identity();
+        mesh.scale.set(1, 1, 1);
+        mesh.material = new THREE.MeshStandardMaterial({ color: 0xb8c2ce, metalness: 0.25, roughness: 0.55, side: THREE.DoubleSide });
+        scene.add(mesh);
+
+        if (mode === 'points') {
+          const colors = new Float32Array(original.length);
+          for (let i = 0; i < original.length / 3; i++) {
+            const moved = original[i * 3] !== pos.array[i * 3] || original[i * 3 + 1] !== pos.array[i * 3 + 1] || original[i * 3 + 2] !== pos.array[i * 3 + 2];
+            colors[i * 3] = moved ? 1.0 : 0.1;
+            colors[i * 3 + 1] = moved ? 0.25 : 0.7;
+            colors[i * 3 + 2] = moved ? 0.2 : 0.75;
+          }
+          geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+          mesh.material = new THREE.MeshBasicMaterial({ vertexColors: true, wireframe: true });
+        }
+        if (mode === 'orig') {
+          /* x-ray: the original posed front as points over the corrected solid */
+          const ghostGeo = new THREE.BufferGeometry();
+          ghostGeo.setAttribute('position', new THREE.BufferAttribute(original, 3));
+          const ghost = new THREE.Points(ghostGeo, new THREE.PointsMaterial({ color: 0xff5533, size: 0.006, sizeAttenuation: true }));
+          scene.add(ghost);
+          mesh.material = new THREE.MeshStandardMaterial({ color: 0x9fb2c6, metalness: 0.1, roughness: 0.7, transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthWrite: false });
+        }
+
+        const views = [
+          { pos: [0, -0.05, 3], up: [0, 1, 0], w: 1.22, h: 0.66 },
+          { pos: [-3, -0.02, 0], up: [0, 1, 0], w: 0.62, h: 0.66 },
+          { pos: [0, 3, 0], up: [0, 0, -1], w: 1.22, h: 0.72 },
+          { pos: [-2.2, 0.75, 1.9], up: [0, 1, 0], w: 1.25, h: 0.72 },
+        ];
+
+        function render() {
+          const W = innerWidth, H = innerHeight;
+          renderer.setScissorTest(false);
+          renderer.setViewport(0, 0, W, H);
+          renderer.clear();
+          renderer.setScissorTest(true);
+          const hw = Math.floor(W / 2), hh = Math.floor(H / 2);
+          const rects = [[0, hh, hw, hh], [hw, hh, hw, hh], [0, 0, hw, hh], [hw, 0, hw, hh]];
+          views.forEach((v, i) => {
+            const [x, y, w, h] = rects[i];
+            const aspect = w / h;
+            const cam = new THREE.OrthographicCamera((-v.w / 2), v.w / 2, v.h / 2, -v.h / 2, 0.01, 20);
+            cam.position.set(...v.pos);
+            cam.up.set(...v.up);
+            cam.lookAt(0.0, -0.02, 0);
+            renderer.setViewport(x, y, w, h);
+            renderer.setScissor(x, y, w, h);
+            renderer.render(scene, cam);
+          });
+        }
+        render();
+        addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight, false); render(); });
+        const lines = [];
+        lines.push(`apply=${apply} mode=${mode}`);
+        if (report) {
+          const r = (d) => ((d * 180) / Math.PI).toFixed(2);
+          lines.push(`applied=${report.applied} turned=${report.turnedDeg.toFixed(2)}deg rake=${report.rakeDeg.toFixed(2)}deg moved=${report.movedVertices}`);
+          lines.push(`deviationBefore=${report.deviationBefore.toFixed(2)} shift=${report.patchShift.toFixed(4)}`);
+        }
+        hud.textContent = lines.join('\n');
+        document.title = 'diag ready';
+      }, undefined, (e) => { hud.textContent = 'load error ' + e; });
+    </script>
+  </body>
+</html>
