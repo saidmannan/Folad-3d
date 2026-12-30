@@ -6,18 +6,25 @@ import './style.css';
 /* ------------------------------------------------------------------ config */
 
 const MODEL_URL = '/model-light.glb';
+const LOGO_URL = '/polad-logo.png'; // optional: upload the logo to /public with this name
 const MODEL_SCALE = 1.25;
 
 const MAX_KMH = 180;
-const GAS_ACCEL = 26; // km/h gained per second while Gas is held
-const COAST_DRAG = 8; // km/h lost per second while coasting
-const BRAKE_DECEL = 72; // km/h lost per second while braking
-const STEER_RATE = 4.6; // lateral road units per second at full grip
+const GAS_ACCEL = 26;
+const COAST_DRAG = 8;
+const BRAKE_DECEL = 72;
+const STEER_RATE = 4.6;
 const ROAD_HALF_WIDTH = 5;
 const LANE_LIMIT = ROAD_HALF_WIDTH - 1.15;
 const ROAD_LENGTH = 640;
 const DASH_SPACING = 14;
 const DASH_LENGTH = 5.4;
+
+const RACE_LENGTH = 2000; // metres in speed race
+const LANES = [-2.9, 0, 2.9];
+const SPAWN_Z = -300;
+const BOARD_COUNT = 8;
+const BOARD_SPACING = 80;
 
 /* --------------------------------------------------------------------- dom */
 
@@ -33,7 +40,6 @@ const loadingBar = document.getElementById('loading-bar');
 
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 
-/** Small deterministic PRNG so the skyline looks the same on every load. */
 function mulberry32(seed) {
   let a = seed >>> 0;
   return () => {
@@ -42,6 +48,16 @@ function mulberry32(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+function store(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, String(value));
+  } catch {
+    /* storage can be blocked */
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------- webgl setup */
@@ -109,7 +125,6 @@ scene.add(skyDome());
 
 /* --------------------------------------------------------------- mountains */
 
-/** Flat silhouette ridge built from a triangle strip; fog fades it into the haze. */
 function ridge({ z, width, height, base, color, seed, segments = 44 }) {
   const random = mulberry32(seed);
   const positions = [];
@@ -190,7 +205,6 @@ scene.add(road);
 
 const paint = new THREE.MeshStandardMaterial({ color: 0xe9eef4, roughness: 0.72, metalness: 0 });
 
-/* solid edge lines */
 for (const side of [-1, 1]) {
   const edge = new THREE.Mesh(new THREE.PlaneGeometry(0.22, ROAD_LENGTH), paint);
   edge.rotation.x = -Math.PI / 2;
@@ -198,7 +212,6 @@ for (const side of [-1, 1]) {
   scene.add(edge);
 }
 
-/* dashed centre line: one instanced mesh, scrolled by shifting its group */
 const dashCount = Math.ceil(ROAD_LENGTH / DASH_SPACING) + 2;
 const dashGeometry = new THREE.PlaneGeometry(0.26, DASH_LENGTH);
 dashGeometry.rotateX(-Math.PI / 2);
@@ -228,6 +241,186 @@ const rim = new THREE.DirectionalLight(0x9dc6ff, 0.85);
 rim.position.set(26, 12, 30);
 scene.add(rim);
 
+/* ------------------------------------------------------ Polad billboards */
+
+const boardCanvases = [];
+let logoImage = null;
+
+function drawBoard(canvasEl, variant) {
+  const x = canvasEl.getContext('2d');
+  x.fillStyle = '#0b3d91';
+  x.fillRect(0, 0, 512, 256);
+  x.fillStyle = '#ffb400';
+  x.fillRect(0, 226, 512, 30);
+  x.fillStyle = '#ffffff';
+  x.textAlign = 'center';
+  x.textBaseline = 'middle';
+  if (variant === 0) {
+    x.font = '700 112px Tahoma, Arial, sans-serif';
+    x.fillText('فولاد', 256, 92);
+    x.font = '700 54px Arial, sans-serif';
+    x.fillText('POLAD', 256, 176);
+  } else {
+    x.font = '700 50px Tahoma, Arial, sans-serif';
+    x.fillText('با کلاه ایمنی سوار شو', 256, 88);
+    x.font = '700 46px Arial, sans-serif';
+    x.fillText('POLAD', 256, 172);
+  }
+  if (logoImage) {
+    x.fillStyle = '#ffffff';
+    x.beginPath();
+    x.arc(60, 60, 48, 0, Math.PI * 2);
+    x.fill();
+    const fit = Math.min(72 / logoImage.width, 72 / logoImage.height);
+    const w = logoImage.width * fit;
+    const h = logoImage.height * fit;
+    x.drawImage(logoImage, 60 - w / 2, 60 - h / 2, w, h);
+  }
+}
+
+function makeBoardTexture(variant) {
+  const surface = document.createElement('canvas');
+  surface.width = 512;
+  surface.height = 256;
+  drawBoard(surface, variant);
+  const texture = new THREE.CanvasTexture(surface);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  boardCanvases.push({ surface, variant, texture });
+  return texture;
+}
+
+const boardTextures = [makeBoardTexture(0), makeBoardTexture(1)];
+const darkMaterial = new THREE.MeshBasicMaterial({ color: 0x1b2430 });
+const poleGeometry = new THREE.CylinderGeometry(0.1, 0.1, 3.2, 8);
+const boardGeometry = new THREE.BoxGeometry(5.2, 2.6, 0.12);
+const boards = [];
+
+for (let i = 0; i < BOARD_COUNT; i += 1) {
+  const face = new THREE.MeshBasicMaterial({ map: boardTextures[i % 2] });
+  face.toneMapped = false;
+  const group = new THREE.Group();
+  const pole = new THREE.Mesh(poleGeometry, darkMaterial);
+  pole.position.y = 1.6;
+  const board = new THREE.Mesh(
+    boardGeometry,
+    [darkMaterial, darkMaterial, darkMaterial, darkMaterial, face, darkMaterial]
+  );
+  board.position.y = 3.9;
+  group.add(pole, board);
+  const side = i % 2 === 0 ? -1 : 1;
+  group.position.x = side * (ROAD_HALF_WIDTH + 3.4);
+  group.rotation.y = -side * 0.45;
+  scene.add(group);
+  boards.push(group);
+}
+
+if (LOGO_URL) {
+  const img = new Image();
+  img.onload = () => {
+    logoImage = img;
+    for (const entry of boardCanvases) {
+      drawBoard(entry.surface, entry.variant);
+      entry.texture.needsUpdate = true;
+    }
+  };
+  img.onerror = () => {};
+  img.src = LOGO_URL;
+}
+
+/* ---------------------------------------------------------- finish gantry */
+
+function finishGantry() {
+  const surface = document.createElement('canvas');
+  surface.width = 512;
+  surface.height = 128;
+  const x = surface.getContext('2d');
+  for (let r = 0; r < 4; r += 1) {
+    for (let c = 0; c < 32; c += 1) {
+      x.fillStyle = (r + c) % 2 === 0 ? '#ffffff' : '#111111';
+      x.fillRect(c * 16, r * 32, 16, 32);
+    }
+  }
+  x.fillStyle = '#0b3d91';
+  x.fillRect(96, 20, 320, 88);
+  x.fillStyle = '#ffffff';
+  x.textAlign = 'center';
+  x.textBaseline = 'middle';
+  x.font = '700 52px Tahoma, Arial, sans-serif';
+  x.fillText('پایان · FINISH', 256, 66);
+
+  const texture = new THREE.CanvasTexture(surface);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const bannerMaterial = new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide });
+  bannerMaterial.toneMapped = false;
+
+  const group = new THREE.Group();
+  const banner = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_HALF_WIDTH * 2 + 0.8, 1.7), bannerMaterial);
+  banner.position.y = 5.9;
+  group.add(banner);
+  for (const side of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.4, 6.8, 0.4), darkMaterial);
+    post.position.set(side * (ROAD_HALF_WIDTH + 0.2), 3.4, 0);
+    group.add(post);
+  }
+  group.visible = false;
+  return group;
+}
+
+const finish = finishGantry();
+scene.add(finish);
+
+/* ----------------------------------------------------------------- traffic */
+
+const carColors = [0xd9d9d9, 0xb23a3a, 0xe0b43a, 0x3f7f5f, 0x7a7f88, 0x2f3b52];
+const carMaterials = carColors.map(
+  (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.5, metalness: 0.3 })
+);
+const glassMaterial = new THREE.MeshStandardMaterial({ color: 0x1a2330, roughness: 0.2, metalness: 0.6 });
+const tailMaterial = new THREE.MeshBasicMaterial({ color: 0xff2a2a });
+const bodyGeometry = new THREE.BoxGeometry(1.9, 0.75, 4.0);
+const cabinGeometry = new THREE.BoxGeometry(1.6, 0.62, 2.1);
+const tailGeometry = new THREE.BoxGeometry(0.42, 0.18, 0.06);
+const underGeometry = new THREE.BoxGeometry(1.7, 0.3, 3.6);
+
+function makeCar() {
+  const group = new THREE.Group();
+  const body = new THREE.Mesh(bodyGeometry, carMaterials[Math.floor(Math.random() * carMaterials.length)]);
+  body.position.y = 0.72;
+  const cabin = new THREE.Mesh(cabinGeometry, glassMaterial);
+  cabin.position.set(0, 1.4, 0.15);
+  const under = new THREE.Mesh(underGeometry, darkMaterial);
+  under.position.y = 0.25;
+  group.add(body, cabin, under);
+  for (const side of [-1, 1]) {
+    const tail = new THREE.Mesh(tailGeometry, tailMaterial);
+    tail.position.set(side * 0.62, 0.85, 2.02);
+    group.add(tail);
+  }
+  return group;
+}
+
+const obstacles = [];
+let nextRow = 20;
+
+function spawnRow() {
+  const order = [0, 1, 2].sort(() => Math.random() - 0.5);
+  const count = kind === 'obstacle' && travel > 400 && Math.random() < 0.35 ? 2 : 1;
+  const speed = 7 + Math.random() * 5;
+  for (let i = 0; i < count; i += 1) {
+    const mesh = makeCar();
+    const x = LANES[order[i]] + (Math.random() - 0.5) * 0.4;
+    mesh.position.set(x, 0, SPAWN_Z);
+    scene.add(mesh);
+    obstacles.push({ mesh, x, z: SPAWN_Z, speed });
+  }
+}
+
+function clearObstacles() {
+  for (const o of obstacles) scene.remove(o.mesh);
+  obstacles.length = 0;
+}
+
 /* -------------------------------------------------------------------- bike */
 
 const bike = new THREE.Group();
@@ -242,7 +435,6 @@ function blobTexture() {
   const ctx = surface.getContext('2d');
   const gradient = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
   gradient.addColorStop(0, 'rgba(0,0,0,0.6)');
-  gradient.addColorStop(0.55, 'rgba(0,0,0,0.28)');
   gradient.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, 128, 128);
@@ -264,11 +456,6 @@ blob.rotation.x = -Math.PI / 2;
 blob.position.y = 0.02;
 bike.add(blob);
 
-/*
- * The asset is modelled with the steering assembly posed mid-turn, which makes the
- * fork and steering neck read as tilted. Rotate that assembly back onto the frame
- * (a rigid rotation about the steering axis) before the bike is measured and placed.
- */
 function alignFrontAssembly(root) {
   root.traverse((object) => {
     if (!object.isMesh || !object.geometry) return;
@@ -310,7 +497,7 @@ loader.load(
     model.updateWorldMatrix(true, true);
 
     const box = new THREE.Box3().setFromObject(model);
-    model.position.y -= box.min.y; // wheels on the tarmac
+    model.position.y -= box.min.y;
 
     model.traverse((object) => {
       if (!object.isMesh) return;
@@ -343,6 +530,7 @@ loader.load(
 /* ------------------------------------------------------------------- input */
 
 const input = { gas: false, brake: false, left: false, right: false };
+const NO_INPUT = { gas: false, brake: false, left: false, right: false };
 
 const pads = {
   gas: document.getElementById('btn-gas'),
@@ -360,7 +548,7 @@ function bindHold(element, action) {
       try {
         element.setPointerCapture(event.pointerId);
       } catch {
-        /* pointer capture is best-effort */
+        /* best effort */
       }
     }
   };
@@ -409,12 +597,175 @@ function releaseAll() {
 }
 
 window.addEventListener('blur', releaseAll);
+
+/* ------------------------------------------------------------------- sound */
+
+let soundOn = store('polad.sound') !== 'off';
+let audio = null;
+const GEAR_EDGES = [0, 22, 48, 80, 120, 180];
+
+function initAudio() {
+  if (audio) {
+    if (audio.ctx.state === 'suspended') audio.ctx.resume();
+    return;
+  }
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 60;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 400;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    audio = { ctx, osc, filter, gain };
+  } catch {
+    audio = null;
+  }
+}
+
+function engineSound(gas) {
+  if (!audio) return;
+  const t = audio.ctx.currentTime;
+  let target = 0;
+  if (soundOn) {
+    if (state === 'play') target = gas ? 0.085 : 0.045;
+    else if (state === 'crash') target = 0.03;
+  }
+  let gear = 4;
+  let frac = 1;
+  for (let g = 0; g < 5; g += 1) {
+    if (kmh < GEAR_EDGES[g + 1]) {
+      gear = g;
+      frac = (kmh - GEAR_EDGES[g]) / (GEAR_EDGES[g + 1] - GEAR_EDGES[g]);
+      break;
+    }
+  }
+  audio.osc.frequency.setTargetAtTime(62 + gear * 6 + frac * 95, t, 0.06);
+  audio.filter.frequency.setTargetAtTime(320 + kmh * 6, t, 0.1);
+  audio.gain.gain.setTargetAtTime(target, t, 0.08);
+}
+
+function thud(strength = 0.5) {
+  if (!audio || !soundOn) return;
+  const { ctx } = audio;
+  const length = Math.floor(ctx.sampleRate * 0.4);
+  const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i += 1) {
+    data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 2);
+  }
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  const gain = ctx.createGain();
+  gain.gain.value = strength;
+  source.connect(gain);
+  gain.connect(ctx.destination);
+  source.start();
+}
+
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) releaseAll();
+  if (document.hidden) {
+    releaseAll();
+    if (audio) audio.ctx.suspend();
+  } else if (audio && state !== 'menu') {
+    audio.ctx.resume();
+  }
 });
+
+/* ---------------------------------------------------------------------- ui */
+
+const style = document.createElement('style');
+style.textContent = `
+#polad-ui{position:absolute;inset:0;pointer-events:none;z-index:40;direction:rtl;color:#fff;
+font-family:Vazirmatn,Tahoma,"Segoe UI",system-ui,sans-serif}
+.pl-hud{position:absolute;top:max(12px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);
+min-width:150px;padding:8px 18px;border-radius:12px;background:rgba(7,17,31,.72);
+border-bottom:3px solid #ffb400;text-align:center;font-weight:700;font-size:20px;display:none}
+.pl-hud small{display:block;font-size:12px;font-weight:400;opacity:.8}
+.pl-bar{height:5px;margin-top:6px;border-radius:3px;background:rgba(255,255,255,.2);overflow:hidden;display:none}
+.pl-bar i{display:block;height:100%;width:0;background:#ffb400}
+.pl-flash{position:absolute;inset:0;background:rgba(220,30,30,.4);opacity:0;transition:opacity .3s}
+.pl-flash.on{opacity:1;transition:none}
+.pl-panel{position:absolute;inset:0;display:none;align-items:center;justify-content:center;
+background:rgba(5,12,24,.74);pointer-events:auto;padding:16px;box-sizing:border-box}
+.pl-card{width:min(90vw,360px);background:#0a1a33;border-top:6px solid #ffb400;border-radius:14px;
+padding:22px 20px 18px;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.pl-title{margin:0;font-size:46px;line-height:1.1;font-weight:800}
+.pl-sub{margin:4px 0 14px;opacity:.75;font-size:14px}
+.pl-btn{display:block;width:100%;margin-top:10px;padding:13px 14px;border:0;border-radius:10px;
+background:#1259c3;color:#fff;font:700 18px Vazirmatn,Tahoma,sans-serif;text-align:right;cursor:pointer}
+.pl-btn span{display:block;margin-top:2px;font-size:13px;font-weight:400;opacity:.8}
+.pl-btn.alt{background:#1d2d47}
+.pl-stat{margin:10px 0 0;font-size:15px;line-height:1.7}
+.pl-stat b{color:#ffb400}
+`;
+document.head.appendChild(style);
+
+const ui = document.createElement('div');
+ui.id = 'polad-ui';
+ui.innerHTML = `
+<div class="pl-flash" id="pl-flash"></div>
+<div class="pl-hud" id="pl-hud"><div id="pl-hud-main"></div><small id="pl-hud-sub"></small>
+<div class="pl-bar" id="pl-bar"><i id="pl-bar-fill"></i></div></div>
+<div class="pl-panel" id="pl-menu"><div class="pl-card">
+<h1 class="pl-title">فولاد</h1><p class="pl-sub">POLAD · بازی موتورسواری</p>
+<button class="pl-btn" id="pl-go-obstacle">مسابقهٔ موانع<span>تا جایی که می‌توانی برو، به موترها نخور</span></button>
+<button class="pl-btn" id="pl-go-race">مسابقهٔ سرعت<span>۲ کیلومتر، در کمترین زمان</span></button>
+<p class="pl-stat" id="pl-best"></p>
+<button class="pl-btn alt" id="pl-sound"></button>
+</div></div>
+<div class="pl-panel" id="pl-over"><div class="pl-card">
+<h1 class="pl-title" id="pl-over-title" style="font-size:36px"></h1>
+<p class="pl-stat" id="pl-over-stat"></p>
+<button class="pl-btn" id="pl-again">دوباره</button>
+<button class="pl-btn alt" id="pl-menu-btn">منو</button>
+</div></div>`;
+app.appendChild(ui);
+
+const el = (id) => document.getElementById(id);
+const hud = el('pl-hud');
+const hudMain = el('pl-hud-main');
+const hudSub = el('pl-hud-sub');
+const hudBar = el('pl-bar');
+const hudBarFill = el('pl-bar-fill');
+const menuPanel = el('pl-menu');
+const overPanel = el('pl-over');
+
+function refreshMenu() {
+  const bestDist = Number(store('polad.bestDist')) || 0;
+  const bestTime = Number(store('polad.bestTime')) || 0;
+  el('pl-best').innerHTML =
+    `بهترین فاصله: <b>${bestDist} متر</b><br>بهترین زمان: <b>${bestTime ? bestTime.toFixed(1) + ' ثانیه' : '—'}</b>`;
+  el('pl-sound').textContent = soundOn ? 'صدا: روشن' : 'صدا: خاموش';
+}
+
+el('pl-sound').addEventListener('click', () => {
+  soundOn = !soundOn;
+  store('polad.sound', soundOn ? 'on' : 'off');
+  refreshMenu();
+});
+el('pl-go-obstacle').addEventListener('click', () => startGame('obstacle'));
+el('pl-go-race').addEventListener('click', () => startGame('race'));
+el('pl-again').addEventListener('click', () => startGame(kind));
+el('pl-menu-btn').addEventListener('click', showMenu);
+
+function flash() {
+  const node = el('pl-flash');
+  node.classList.add('on');
+  setTimeout(() => node.classList.remove('on'), 120);
+}
 
 /* -------------------------------------------------------------- simulation */
 
+let state = 'menu'; // menu | play | crash | over
+let kind = 'obstacle'; // obstacle | race
 let kmh = 0;
 let travel = 0;
 let bikeX = 0;
@@ -422,6 +773,11 @@ let steerVisual = 0;
 let fov = 58;
 let speedShown = -1;
 let gearShown = '';
+let elapsed = 0;
+let invul = 0;
+let crashTime = 0;
+let tipDir = 1;
+let hudShown = '';
 
 function gearFor(speed) {
   if (speed < 1) return 'N';
@@ -432,27 +788,153 @@ function gearFor(speed) {
   return '5';
 }
 
+function resetRun() {
+  kmh = 0;
+  travel = 0;
+  bikeX = 0;
+  steerVisual = 0;
+  elapsed = 0;
+  invul = 0;
+  crashTime = 0;
+  nextRow = 20;
+  clearObstacles();
+  bikeTilt.rotation.set(0, 0, 0);
+  bikeTilt.visible = true;
+  releaseAll();
+}
+
+function showMenu() {
+  state = 'menu';
+  resetRun();
+  hud.style.display = 'none';
+  overPanel.style.display = 'none';
+  refreshMenu();
+  menuPanel.style.display = 'flex';
+}
+
+function startGame(mode) {
+  kind = mode;
+  resetRun();
+  initAudio();
+  state = 'play';
+  menuPanel.style.display = 'none';
+  overPanel.style.display = 'none';
+  hud.style.display = 'block';
+  hudBar.style.display = mode === 'race' ? 'block' : 'none';
+  hudSub.textContent = mode === 'race' ? 'مسابقهٔ سرعت' : 'مسابقهٔ موانع';
+}
+
+function endGame(won) {
+  state = 'over';
+  hud.style.display = 'none';
+  let title;
+  let stat;
+  if (kind === 'obstacle') {
+    const dist = Math.floor(travel);
+    const best = Number(store('polad.bestDist')) || 0;
+    const record = dist > best;
+    if (record) store('polad.bestDist', dist);
+    title = 'تصادف!';
+    stat = `فاصله: <b>${dist} متر</b><br>` + (record ? 'رکورد تازه!' : `بهترین: <b>${best} متر</b>`);
+  } else {
+    title = won ? 'به پایان رسیدی!' : 'تمام شد';
+    const best = Number(store('polad.bestTime')) || 0;
+    const record = !best || elapsed < best;
+    if (record) store('polad.bestTime', elapsed.toFixed(2));
+    stat =
+      `زمان: <b>${elapsed.toFixed(1)} ثانیه</b><br>` +
+      (record ? 'رکورد تازه!' : `بهترین: <b>${best.toFixed(1)} ثانیه</b>`);
+  }
+  el('pl-over-title').textContent = title;
+  el('pl-over-stat').innerHTML = stat;
+  overPanel.style.display = 'flex';
+}
+
+function hit(obstacle) {
+  thud(0.55);
+  flash();
+  if (navigator.vibrate) navigator.vibrate(kind === 'obstacle' ? 220 : 90);
+  if (kind === 'obstacle') {
+    state = 'crash';
+    crashTime = 0;
+    tipDir = obstacle.x > bikeX ? -1 : 1;
+  } else {
+    kmh *= 0.3;
+    invul = 1.5;
+  }
+}
+
 function update(dt) {
-  /* speed only builds while Gas is held */
-  if (input.brake) kmh = Math.max(0, kmh - BRAKE_DECEL * dt);
-  else if (input.gas) kmh = Math.min(MAX_KMH, kmh + GAS_ACCEL * (1 - (kmh / MAX_KMH) * 0.6) * dt);
-  else kmh = Math.max(0, kmh - COAST_DRAG * dt);
+  const inp = state === 'play' ? input : NO_INPUT;
 
-  travel += (kmh / 3.6) * dt;
+  if (state === 'play') {
+    if (inp.brake) kmh = Math.max(0, kmh - BRAKE_DECEL * dt);
+    else if (inp.gas) kmh = Math.min(MAX_KMH, kmh + GAS_ACCEL * (1 - (kmh / MAX_KMH) * 0.6) * dt);
+    else kmh = Math.max(0, kmh - COAST_DRAG * dt);
+    elapsed += dt;
+  } else if (state === 'menu') {
+    kmh = 0;
+  } else {
+    kmh = Math.max(0, kmh - (state === 'crash' ? 110 : BRAKE_DECEL) * dt);
+  }
 
-  const steer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+  if (state !== 'menu') travel += (kmh / 3.6) * dt;
+  invul = Math.max(0, invul - dt);
+
+  const steer = (inp.left ? 1 : 0) - (inp.right ? 1 : 0);
   steerVisual += (steer - steerVisual) * Math.min(1, dt * 9);
   const grip = clamp(kmh / 22, 0, 1);
 
   bikeX = clamp(bikeX - steer * STEER_RATE * grip * dt, -LANE_LIMIT, LANE_LIMIT);
   bike.position.x = bikeX;
-  bikeTilt.rotation.z = steerVisual * 0.26 * grip;
-  bikeTilt.rotation.y = steerVisual * 0.12 * grip;
-  bikeTilt.position.y = Math.sin(travel * 1.6) * 0.015 * grip;
 
-  /* lane markings travel toward the camera and wrap seamlessly */
+  if (state === 'crash') {
+    crashTime += dt;
+    bikeTilt.rotation.z += (tipDir * 1.3 - bikeTilt.rotation.z) * Math.min(1, dt * 6);
+    if (crashTime > 0.9) endGame(false);
+  } else {
+    bikeTilt.rotation.z = steerVisual * 0.26 * grip;
+    bikeTilt.rotation.y = steerVisual * 0.12 * grip;
+    bikeTilt.position.y = Math.sin(travel * 1.6) * 0.015 * grip;
+  }
+  bikeTilt.visible = invul <= 0 || Math.floor(invul * 12) % 2 === 0;
+
+  /* traffic */
+  if (state === 'play') {
+    const stopSpawn = kind === 'race' && RACE_LENGTH - travel < 150;
+    if (!stopSpawn && travel >= nextRow) {
+      spawnRow();
+      nextRow = travel + (kind === 'race' ? 55 : Math.max(26, 60 - travel / 60));
+    }
+  }
+
+  for (let i = obstacles.length - 1; i >= 0; i -= 1) {
+    const o = obstacles[i];
+    o.z += (kmh / 3.6 - o.speed) * dt;
+    o.mesh.position.z = o.z;
+    if (o.z > 14 || o.z < -420) {
+      scene.remove(o.mesh);
+      obstacles.splice(i, 1);
+      continue;
+    }
+    if (state === 'play' && invul <= 0 && Math.abs(o.z) < 2.9 && Math.abs(o.x - bikeX) < 1.35) {
+      hit(o);
+    }
+  }
+
+  /* finish line */
+  finish.visible = kind === 'race' && state !== 'menu';
+  finish.position.z = -(RACE_LENGTH - travel);
+  if (state === 'play' && kind === 'race' && travel >= RACE_LENGTH) endGame(true);
+
+  /* world scroll */
   dashGroup.position.z = travel % DASH_SPACING;
+  const total = BOARD_COUNT * BOARD_SPACING;
+  for (let i = 0; i < boards.length; i += 1) {
+    boards[i].position.z = ((i * BOARD_SPACING + travel) % total) - (total - 40);
+  }
 
+  /* camera */
   const fast = clamp(kmh / MAX_KMH, 0, 1);
   const ease = 1 - Math.pow(0.0001, dt);
   camera.position.x += (bikeX * 0.72 - camera.position.x) * ease;
@@ -467,20 +949,30 @@ function update(dt) {
     camera.updateProjectionMatrix();
   }
 
+  /* hud */
   const shown = Math.round(kmh);
   if (shown !== speedShown) {
     speedShown = shown;
     speedEl.textContent = String(shown);
   }
-
   const gear = gearFor(kmh);
   if (gear !== gearShown) {
     gearShown = gear;
     gearEl.textContent = gear;
   }
+  if (state === 'play' || state === 'crash') {
+    const text = kind === 'race' ? `${elapsed.toFixed(1)} ثانیه` : `${Math.floor(travel)} متر`;
+    if (text !== hudShown) {
+      hudShown = text;
+      hudMain.textContent = text;
+    }
+    if (kind === 'race') hudBarFill.style.width = `${clamp((travel / RACE_LENGTH) * 100, 0, 100)}%`;
+  }
+
+  engineSound(inp.gas);
 }
 
-/* ------------------------------------------------------------------- size */
+/* -------------------------------------------------------------------- size */
 
 function resize() {
   const width = app.clientWidth || window.innerWidth;
@@ -494,12 +986,14 @@ resize();
 window.addEventListener('resize', resize);
 window.addEventListener('orientationchange', resize);
 
-/* ------------------------------------------------------------------ frame */
+/* ------------------------------------------------------------------- frame */
 
 let last = performance.now();
 let sampledSeconds = 0;
 let sampledFrames = 0;
 let adapted = false;
+
+showMenu();
 
 renderer.setAnimationLoop(() => {
   const now = performance.now();
@@ -509,7 +1003,6 @@ renderer.setAnimationLoop(() => {
   update(dt);
   renderer.render(scene, camera);
 
-  /* one-shot quality trim if the device cannot hold the frame budget */
   if (!adapted) {
     sampledSeconds += dt;
     sampledFrames += 1;
