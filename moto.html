@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="fa">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#5aa9ee">
+<title>فولاد · بازی موتورسواری</title>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+<style>
+html,body{margin:0;height:100%;background:#0b1626;overflow:hidden;touch-action:none;
+-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;
+font-family:Vazirmatn,Tahoma,"Segoe UI",system-ui,sans-serif}
+#app{position:fixed;inset:0}
+#game{display:block;width:100%;height:100%}
+.stat{position:absolute;top:max(14px,env(safe-area-inset-top));padding:8px 16px;border-radius:16px;
+background:rgba(14,26,46,.78);color:#fff;z-index:30;pointer-events:none}
+#speed{left:max(14px,env(safe-area-inset-left));display:flex;align-items:baseline;gap:6px}
+#speed b{font-size:40px;line-height:1}
+#speed span{font-size:12px;letter-spacing:.1em;opacity:.7}
+.gear{right:max(14px,env(safe-area-inset-right));text-align:center}
+.gear small{display:block;font-size:11px;letter-spacing:.14em;opacity:.7}
+.gear b{font-size:30px;line-height:1.1}
+.pads{position:absolute;bottom:max(18px,env(safe-area-inset-bottom));display:flex;gap:12px;z-index:30}
+.pads.left{left:max(14px,env(safe-area-inset-left))}
+.pads.right{right:max(14px,env(safe-area-inset-right))}
+.pad{width:76px;height:76px;border-radius:50%;border:1.5px solid rgba(255,255,255,.2);
+background:rgba(14,26,46,.78);color:#fff;font:700 14px Arial,sans-serif;letter-spacing:.08em;touch-action:none}
+.pad:first-child:not(.brake){font-size:46px;line-height:1}
+.pad#btn-right{font-size:46px;line-height:1}
+.pad.brake{border-color:#c4584f;background:rgba(92,30,30,.8)}
+.pad.gas{border-color:#4fae7c;background:rgba(24,70,48,.85)}
+.pad.is-down{transform:scale(.93);filter:brightness(1.5)}
+#loading{position:absolute;inset:0;z-index:60;display:flex;flex-direction:column;align-items:center;justify-content:center;
+gap:16px;background:#0b3d91;color:#fff;font-size:20px;font-weight:700;transition:opacity .4s}
+#loading.is-hidden{opacity:0;visibility:hidden}
+.track{width:min(60vw,260px);height:6px;border-radius:3px;background:rgba(255,255,255,.25);overflow:hidden}
+#loading-bar{display:block;height:100%;width:6%;background:#ffb400;transition:width .2s}
+</style>
+</head>
+<body>
+<div id="app">
+<canvas id="game"></canvas>
+<div class="stat" id="speed"><b id="speed-value">0</b><span>KM/H</span></div>
+<div class="stat gear"><small>GEAR</small><b id="gear-value">N</b></div>
+<div class="pads left"><button class="pad" id="btn-left">‹</button><button class="pad" id="btn-right">›</button></div>
+<div class="pads right"><button class="pad brake" id="btn-brake">BRAKE</button><button class="pad gas" id="btn-gas">GAS</button></div>
+<div id="loading"><div id="loading-title">در حال بارگذاری موتر…</div><div class="track"><i id="loading-bar"></i></div></div>
+</div>
+<script type="module" src="./polad.js"></script>
+</body>
+</html>
