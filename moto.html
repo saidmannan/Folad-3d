@@ -48,6 +48,6 @@ gap:16px;background:#0b3d91;color:#fff;font-size:20px;font-weight:700;transition
 <div class="pads right"><button class="pad brake" id="btn-brake">BRAKE</button><button class="pad gas" id="btn-gas">GAS</button></div>
 <div id="loading"><div id="loading-title">در حال بارگذاری موتر…</div><div class="track"><i id="loading-bar"></i></div></div>
 </div>
-<script type="module" src="./polad.js"></script>
+<script type="module">import('./polad.js?t=' + Date.now()).catch((e) => { document.getElementById('loading-title').textContent = 'خطا: ' + e.message; });</script>
 </body>
 </html>
