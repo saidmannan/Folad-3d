@@ -61,6 +61,61 @@ function store(key, value) {
   return null;
 }
 
+/* ------------------------------------------------------------ winding road */
+
+const bendUniforms = { uTravel: { value: 0 }, uSlope: { value: 0 }, uAmp: { value: 0 } };
+const TRACK_W1 = (Math.PI * 2) / 450;
+const TRACK_W2 = (Math.PI * 2) / 190;
+const smooth01 = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+function trackX(distance) {
+  const r = smooth01(40, 220, distance) * (1 - smooth01(1750, 1950, distance));
+  return r * (36 * Math.sin(distance * TRACK_W1) + 6 * Math.sin(distance * TRACK_W2 + 1.3));
+}
+
+THREE.Material.prototype.onBeforeCompile = function bendCompile(shader) {
+  if (this.userData.noBend || this.isMeshDepthMaterial || this.isMeshDistanceMaterial) return;
+  shader.uniforms.uTravel = bendUniforms.uTravel;
+  shader.uniforms.uSlope = bendUniforms.uSlope;
+  shader.uniforms.uAmp = bendUniforms.uAmp;
+  shader.vertexShader = shader.vertexShader
+    .replace(
+      '#include <common>',
+      `#include <common>
+uniform float uTravel;
+uniform float uSlope;
+uniform float uAmp;
+float trackX(float s) {
+  float r = smoothstep(40.0, 220.0, s) * (1.0 - smoothstep(1750.0, 1950.0, s));
+  return r * (36.0 * sin(s * ${TRACK_W1.toFixed(7)}) + 6.0 * sin(s * ${TRACK_W2.toFixed(7)} + 1.3));
+}
+float bendOffset(float ahead) {
+  return uAmp * (trackX(uTravel + ahead) - trackX(uTravel) - uSlope * ahead);
+}`
+    )
+    .replace(
+      '#include <project_vertex>',
+      `vec4 mvPosition = vec4( transformed, 1.0 );
+#ifdef USE_BATCHING
+  mvPosition = batchingMatrix * mvPosition;
+#endif
+#ifdef USE_INSTANCING
+  mvPosition = instanceMatrix * mvPosition;
+#endif
+vec4 bendWorld = modelMatrix * mvPosition;
+bendWorld.x += bendOffset( -bendWorld.z );
+mvPosition = viewMatrix * bendWorld;
+gl_Position = projectionMatrix * mvPosition;`
+    );
+};
+const noBend = (material) => {
+  material.userData.noBend = true;
+  material.customProgramCacheKey = () => 'nobend';
+  return material;
+};
+
 /* ------------------------------------------------------------- webgl setup */
 
 let renderer;
@@ -121,6 +176,7 @@ function skyDome() {
   });
   material.toneMapped = false;
 
+  noBend(material);
   const dome = new THREE.Mesh(new THREE.SphereGeometry(1000, 24, 16), material);
   dome.frustumCulled = false;
   return dome;
@@ -157,6 +213,7 @@ function ridge({ z, width, height, base, color, seed, segments = 44 }) {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
 
   const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color }));
+  noBend(mesh.material);
   mesh.position.z = z;
   mesh.frustumCulled = false;
   return mesh;
@@ -172,6 +229,7 @@ const ground = new THREE.Mesh(
   new THREE.PlaneGeometry(1600, 1600),
   new THREE.MeshLambertMaterial({ color: 0x7ccf4f, reflectivity: 0 })
 );
+noBend(ground.material);
 ground.rotation.x = -Math.PI / 2;
 ground.position.set(0, -0.08, -400);
 ground.receiveShadow = true;
@@ -218,7 +276,7 @@ function asphaltTexture() {
 }
 
 const road = new THREE.Mesh(
-  new THREE.PlaneGeometry(ROAD_HALF_WIDTH * 2, ROAD_LENGTH),
+  new THREE.PlaneGeometry(ROAD_HALF_WIDTH * 2, ROAD_LENGTH, 1, 128),
   new THREE.MeshStandardMaterial({ map: asphaltTexture(), roughness: 0.95, metalness: 0.02 })
 );
 road.rotation.x = -Math.PI / 2;
@@ -228,7 +286,7 @@ scene.add(road);
 
 for (const side of [-1, 1]) {
   const shoulder = new THREE.Mesh(
-    new THREE.PlaneGeometry(2.0, ROAD_LENGTH),
+    new THREE.PlaneGeometry(2.0, ROAD_LENGTH, 1, 128),
     new THREE.MeshLambertMaterial({ color: 0xb89a6a, reflectivity: 0 })
   );
   shoulder.rotation.x = -Math.PI / 2;
@@ -236,7 +294,7 @@ for (const side of [-1, 1]) {
   shoulder.receiveShadow = true;
   scene.add(shoulder);
   const curb = new THREE.Mesh(
-    new THREE.BoxGeometry(0.32, 0.14, ROAD_LENGTH),
+    new THREE.BoxGeometry(0.32, 0.14, ROAD_LENGTH, 1, 1, 128),
     new THREE.MeshLambertMaterial({ color: 0xd9dde2, reflectivity: 0 })
   );
   curb.position.set(side * (ROAD_HALF_WIDTH + 0.16), 0.07, -ROAD_LENGTH / 2 + 60);
@@ -247,7 +305,7 @@ for (const side of [-1, 1]) {
 const paint = new THREE.MeshStandardMaterial({ color: 0xe9eef4, roughness: 0.72, metalness: 0 });
 
 for (const side of [-1, 1]) {
-  const edge = new THREE.Mesh(new THREE.PlaneGeometry(0.22, ROAD_LENGTH), paint);
+  const edge = new THREE.Mesh(new THREE.PlaneGeometry(0.22, ROAD_LENGTH, 1, 128), paint);
   edge.rotation.x = -Math.PI / 2;
   edge.position.set(side * (ROAD_HALF_WIDTH - 0.45), 0.012, -ROAD_LENGTH / 2 + 60);
   scene.add(edge);
@@ -871,80 +929,53 @@ function buildRider(model, jacketHex = 0x1259c3, helmetHex = 0xf4f6f8) {
   const box = new THREE.Box3().setFromObject(model);
   const size = box.getSize(new THREE.Vector3());
   const cz = (box.min.z + box.max.z) / 2;
-  const u = size.y / 1.1; // metres -> model units (bike is about 1.1 m tall)
+  const u = size.y / 1.55; // metres -> model units
   const O = (x, y, z) => new THREE.Vector3(x * u, y * u, z * u);
-  const jacket = soft(jacketHex);
+  const suit = soft(jacketHex);
   const amber = soft(0xffb400);
-  const pants = soft(0x232833);
-  const helmet = soft(helmetHex, { side: THREE.DoubleSide });
+  const pants = soft(0x1d222c);
   const glove = soft(0x14171c);
-  const skin = soft(0xc68a5e);
-  const skinDark = soft(0xa86f48);
-  const dark = soft(0x15110f);
-  const white = soft(0xffffff);
-  const mouthMat = soft(0x7a2f2f);
+  const helmet = new THREE.MeshStandardMaterial({ color: helmetHex, roughness: 0.25, metalness: 0.2 });
+  const visor = new THREE.MeshStandardMaterial({ color: 0x0a1018, roughness: 0.05, metalness: 0.9 });
   const group = new THREE.Group();
 
   const seat = new THREE.Vector3(0, box.min.y + RIDER.seat * size.y, cz + RIDER.seatZ * size.z);
   const hip = seat.clone().add(O(0, 0.08, 0));
-  const shoulder = hip.clone().add(O(0, 0.43, -0.3));
-  const head = shoulder.clone().add(O(0, 0.2, -0.1));
+  const shoulder = hip.clone().add(O(0, 0.42, -0.34));
+  const head = shoulder.clone().add(O(0, 0.16, -0.12));
 
-  group.add(limb(hip, shoulder, 0.13 * u, jacket, 1.4, 0.85));
-  group.add(ball(hip, 0.135 * u, pants, [1.2, 0.9, 1]));
-  group.add(limb(shoulder.clone().add(O(0, 0.03, 0)), head.clone().add(O(0, -0.08, 0)), 0.042 * u, skin));
+  group.add(limb(hip, shoulder, 0.1 * u, suit, 1.3, 0.78));
+  group.add(ball(hip, 0.105 * u, pants, [1.15, 0.9, 1]));
+  group.add(limb(shoulder.clone().add(O(0, 0.02, -0.02)), head.clone().add(O(0, -0.07, 0)), 0.04 * u, suit));
 
-  // human head: open-face helmet so the face shows
-  group.add(ball(head, 0.082 * u, skin, [0.92, 1.15, 1.0]));
-  for (const sx of [-1, 1]) {
-    group.add(ball(head.clone().add(O(sx * 0.074, 0, 0.005)), 0.02 * u, skinDark, [0.5, 1, 0.8]));
-    group.add(ball(head.clone().add(O(sx * 0.034, 0.014, -0.074)), 0.0145 * u, white, [1, 0.8, 0.6]));
-    group.add(ball(head.clone().add(O(sx * 0.034, 0.014, -0.085)), 0.0085 * u, dark));
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.04 * u, 0.008 * u, 0.012 * u), dark);
-    brow.position.copy(head).add(O(sx * 0.034, 0.038, -0.08));
-    brow.rotation.z = sx * 0.12;
-    group.add(brow);
-  }
-  group.add(ball(head.clone().add(O(0, -0.012, -0.088)), 0.017 * u, skinDark, [0.85, 1.2, 1.2]));
-  const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.04 * u, 0.007 * u, 0.012 * u), mouthMat);
-  mouth.position.copy(head).add(O(0, -0.05, -0.078));
-  group.add(mouth);
-  const moustache = new THREE.Mesh(new THREE.BoxGeometry(0.05 * u, 0.012 * u, 0.014 * u), dark);
-  moustache.position.copy(head).add(O(0, -0.034, -0.082));
-  group.add(moustache);
-  group.add(ball(head.clone().add(O(0, -0.082, -0.04)), 0.045 * u, dark, [1, 0.6, 0.9]));
-
-  const capR = 0.098 * u;
-  const cap = new THREE.Mesh(new THREE.SphereGeometry(capR, 22, 12, 0, Math.PI * 2, 0, Math.PI * 0.34), helmet);
-  cap.position.copy(head);
-  cap.scale.set(1, 1.12, 1.12);
-  const shell = new THREE.Mesh(
-    new THREE.SphereGeometry(capR, 22, 10, -Math.PI * 0.25, Math.PI * 1.5, Math.PI * 0.34, Math.PI * 0.3),
-    helmet
+  const shellScale = [0.95, 1.02, 1.2];
+  group.add(ball(head, 0.112 * u, helmet, shellScale));
+  const visorMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(0.1145 * u, 20, 8, Math.PI * 1.5 - 0.85, 1.7, Math.PI * 0.34, Math.PI * 0.2),
+    visor
   );
-  shell.position.copy(head);
-  shell.scale.set(1, 1.12, 1.12);
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.014 * u, 0.006 * u, 0.2 * u), amber);
-  stripe.position.copy(head).add(O(0, 0.112, 0));
-  cap.castShadow = true;
-  group.add(cap, shell, stripe);
+  visorMesh.position.copy(head);
+  visorMesh.scale.set(...shellScale);
+  group.add(visorMesh);
+  group.add(ball(head.clone().add(O(0, -0.075, -0.075)), 0.05 * u, helmet, [1.1, 0.8, 1]));
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.016 * u, 0.006 * u, 0.22 * u), amber);
+  stripe.position.copy(head).add(O(0, 0.116, -0.01));
+  group.add(stripe);
 
   for (const side of [-1, 1]) {
-    const sh = shoulder.clone().add(O(side * 0.19, -0.03, 0.02));
+    const sh = shoulder.clone().add(O(side * 0.18, -0.03, 0.02));
     const hand = new THREE.Vector3(side * 0.29 * u, box.min.y + RIDER.barY * size.y, cz + RIDER.barZ * size.z);
-    const elbow = ik(sh, hand, 0.3 * u, 0.27 * u, O(side * 0.5, -0.4, 0.25));
-    group.add(ball(sh, 0.065 * u, jacket));
-    group.add(limb(sh, elbow, 0.05 * u, jacket), limb(elbow, hand, 0.043 * u, jacket));
-    group.add(ball(elbow, 0.05 * u, jacket));
-    group.add(ball(elbow.clone().lerp(hand, 0.82), 0.046 * u, amber, [1, 0.6, 1]));
-    group.add(ball(hand, 0.043 * u, glove, [1, 0.85, 1.3]));
+    const elbow = ik(sh, hand, 0.29 * u, 0.26 * u, O(side * 0.5, -0.4, 0.25));
+    group.add(ball(sh, 0.05 * u, suit));
+    group.add(limb(sh, elbow, 0.037 * u, suit), limb(elbow, hand, 0.031 * u, suit));
+    group.add(ball(elbow.clone().lerp(hand, 0.85), 0.034 * u, amber, [1, 0.6, 1]));
+    group.add(ball(hand, 0.034 * u, glove, [1, 0.85, 1.3]));
 
-    const hipSide = hip.clone().add(O(side * 0.1, -0.02, 0));
+    const hipSide = hip.clone().add(O(side * 0.09, -0.02, 0));
     const foot = new THREE.Vector3(side * 0.2 * u, box.min.y + RIDER.pegY * size.y, cz + RIDER.pegZ * size.z);
-    const knee = ik(hipSide, foot, 0.43 * u, 0.43 * u, O(side * 0.15, 0.2, -1));
-    group.add(limb(hipSide, knee, 0.07 * u, pants), limb(knee, foot, 0.055 * u, pants));
-    group.add(ball(knee, 0.065 * u, pants));
-    const boot = new THREE.Mesh(new RoundedBoxGeometry(0.1 * u, 0.1 * u, 0.27 * u, 3, 0.03 * u), glove);
+    const knee = ik(hipSide, foot, 0.42 * u, 0.42 * u, O(side * 0.15, 0.2, -1));
+    group.add(limb(hipSide, knee, 0.056 * u, pants), limb(knee, foot, 0.045 * u, pants));
+    const boot = new THREE.Mesh(new RoundedBoxGeometry(0.095 * u, 0.1 * u, 0.26 * u, 3, 0.03 * u), glove);
     boot.position.copy(foot).add(O(0, -0.02, -0.05));
     boot.castShadow = true;
     group.add(boot);
@@ -955,6 +986,7 @@ function buildRider(model, jacketHex = 0x1259c3, helmetHex = 0xf4f6f8) {
 /* ------------------------------------------------------------------ wheels */
 
 let playerWheels = null;
+let bikeDebug = '';
 let wheelAngle = 0;
 let prevKmh = 0;
 let bumpT = 0;
@@ -962,6 +994,7 @@ let pitch = 0;
 
 // The bike is one solid mesh. Cut the two wheels out of it so they can spin.
 function buildWheels(root) {
+  bikeDebug = 'wheels: skipped';
   try {
     let mesh = null;
     let biggest = 0;
@@ -1129,63 +1162,101 @@ function buildWheels(root) {
         w.mode = 'radial';
       }
     }
-    const counts = [0, 0, 0];
+    const counts = [0, 0, 0, 0];
     for (let t = 0; t < triCount; t += 1) counts[flag[t]] += 1;
-    console.info('[bike] wheels', wheels.map((w) => w.mode), counts, 'R', R.toFixed(3));
-    if (counts[1] < 40 || counts[2] < 40 || counts[1] + counts[2] > triCount * 0.6) return null;
+    const wheelsOk = counts[1] >= 40 && counts[2] >= 40 && counts[1] + counts[2] <= triCount * 0.6;
+    if (!wheelsOk) for (let t = 0; t < triCount; t += 1) flag[t] = 0;
 
-    const attrs = Object.entries(geo.attributes);
-    for (const w of wheels) {
-      const remap = new Int32Array(n).fill(-1);
-      const verts = [];
-      const idx = [];
-      for (let t = 0; t < triCount; t += 1) {
-        if (flag[t] !== w.id) continue;
-        for (let k = 0; k < 3; k += 1) {
-          const v = vi(t, k);
-          let m = remap[v];
-          if (m < 0) {
-            m = verts.length;
-            remap[v] = m;
-            verts.push(v);
-          }
-          idx.push(m);
-        }
+    // remove the stand under the bike: low pieces between the two wheels
+    const standX0 = xf + R * 1.1;
+    const standX1 = xr - R * 1.1;
+    const standRoots = new Set();
+    for (const [root0, b] of comps) {
+      if (b[1] < minY + 0.05 * H && b[4] - b[1] < 0.45 * H && b[0] > xf + R * 0.9 && b[3] < xr - R * 0.9) {
+        standRoots.add(root0);
       }
-      const g = new THREE.BufferGeometry();
-      for (const [name, attr] of attrs) {
-        const size = attr.itemSize;
-        const out = new attr.array.constructor(verts.length * size);
-        for (let i = 0; i < verts.length; i += 1) {
-          for (let d = 0; d < size; d += 1) out[i * size + d] = attr.array[verts[i] * size + d];
-        }
-        if (name === 'position') {
-          for (let i = 0; i < verts.length; i += 1) {
-            out[i * 3] -= w.cx;
-            out[i * 3 + 1] -= yc;
-            out[i * 3 + 2] -= w.cz;
-          }
-        }
-        g.setAttribute(name, new THREE.BufferAttribute(out, size, attr.normalized));
-      }
-      g.setIndex(new THREE.BufferAttribute(Uint32Array.from(idx), 1));
-      g.computeBoundingSphere();
-      const wheelMesh = new THREE.Mesh(g, mesh.material);
-      wheelMesh.frustumCulled = false;
-      const pivot = new THREE.Group();
-      pivot.name = w.name;
-      pivot.position.set(w.cx, yc, w.cz);
-      pivot.add(wheelMesh);
-      mesh.add(pivot);
     }
-    const keep = [];
+    let removed = 0;
     for (let t = 0; t < triCount; t += 1) {
-      if (flag[t] === 0) keep.push(vi(t, 0), vi(t, 1), vi(t, 2));
+      if (flag[t] !== 0) continue;
+      let drop = standRoots.has(triRoot[t]);
+      if (!drop) {
+        const a = vi(t, 0);
+        const b = vi(t, 1);
+        const c = vi(t, 2);
+        const mx = (P[a * 3] + P[b * 3] + P[c * 3]) / 3;
+        const my = (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3;
+        drop = my < minY + 0.1 * H && mx > standX0 && mx < standX1;
+      }
+      if (drop) {
+        flag[t] = 3;
+        removed += 1;
+      }
     }
-    geo.setIndex(new THREE.BufferAttribute(Uint32Array.from(keep), 1));
-    geo.clearGroups();
-    return { R };
+    if (removed > triCount * 0.12) {
+      for (let t = 0; t < triCount; t += 1) if (flag[t] === 3) flag[t] = 0;
+      removed = 0;
+    }
+    bikeDebug = `wheels ${wheels.map((w) => w.mode).join('/')} ${counts[1]}/${counts[2]} ok=${wheelsOk} stand-removed ${removed} R${R.toFixed(2)}`;
+    console.info('[bike]', bikeDebug);
+
+    if (wheelsOk) {
+      const attrs = Object.entries(geo.attributes);
+      for (const w of wheels) {
+        const remap = new Int32Array(n).fill(-1);
+        const verts = [];
+        const idx = [];
+        for (let t = 0; t < triCount; t += 1) {
+          if (flag[t] !== w.id) continue;
+          for (let k = 0; k < 3; k += 1) {
+            const v = vi(t, k);
+            let m = remap[v];
+            if (m < 0) {
+              m = verts.length;
+              remap[v] = m;
+              verts.push(v);
+            }
+            idx.push(m);
+          }
+        }
+        const g = new THREE.BufferGeometry();
+        for (const [name, attr] of attrs) {
+          const size = attr.itemSize;
+          const out = new attr.array.constructor(verts.length * size);
+          for (let i = 0; i < verts.length; i += 1) {
+            for (let d = 0; d < size; d += 1) out[i * size + d] = attr.array[verts[i] * size + d];
+          }
+          if (name === 'position') {
+            for (let i = 0; i < verts.length; i += 1) {
+              out[i * 3] -= w.cx;
+              out[i * 3 + 1] -= yc;
+              out[i * 3 + 2] -= w.cz;
+            }
+          }
+          g.setAttribute(name, new THREE.BufferAttribute(out, size, attr.normalized));
+        }
+        g.setIndex(new THREE.BufferAttribute(Uint32Array.from(idx), 1));
+        g.computeBoundingSphere();
+        const wheelMesh = new THREE.Mesh(g, mesh.material);
+        wheelMesh.frustumCulled = false;
+        const pivot = new THREE.Group();
+        pivot.name = w.name;
+        pivot.position.set(w.cx, yc, w.cz);
+        pivot.add(wheelMesh);
+        mesh.add(pivot);
+      }
+    }
+    if (wheelsOk || removed > 0) {
+      const keep = [];
+      for (let t = 0; t < triCount; t += 1) {
+        if (flag[t] === 0) keep.push(vi(t, 0), vi(t, 1), vi(t, 2));
+      }
+      geo.setIndex(new THREE.BufferAttribute(Uint32Array.from(keep), 1));
+      geo.clearGroups();
+    }
+    return wheelsOk ? { R } : null;
   } catch (error) {
+    bikeDebug = `wheel split error: ${error.message}`;
     console.warn('[bike] wheel split failed', error);
     return null;
   }
@@ -1239,6 +1310,7 @@ loader.load(
     const model = gltf.scene;
     alignFrontAssembly(model);
     const wheelInfo = buildWheels(model);
+    infoEl.textContent = bikeDebug;
     model.scale.setScalar(MODEL_SCALE);
     model.updateWorldMatrix(true, true);
 
@@ -1326,6 +1398,14 @@ function bindHold(element, action) {
   element.addEventListener('contextmenu', (event) => event.preventDefault());
 }
 
+const svgIcon = (body) =>
+  `<svg viewBox="0 0 48 48" fill="none" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+pads.left.innerHTML = svgIcon('<path d="M30 8 14 24l16 16"/>');
+pads.right.innerHTML = svgIcon('<path d="M18 8l16 16-16 16"/>');
+pads.gas.innerHTML = svgIcon('<path d="M12 22 24 10l12 12M12 36l12-12 12 12"/>') + '<b>گاز</b>';
+pads.brake.innerHTML =
+  svgIcon('<circle cx="24" cy="24" r="15" stroke-width="5"/><circle cx="24" cy="24" r="4" fill="#fff" stroke="none"/>') +
+  '<b>ترمز</b>';
 for (const action of Object.keys(pads)) bindHold(pads[action], action);
 
 const KEY_ACTIONS = {
@@ -1434,7 +1514,7 @@ function initAudio() {
     hum.start();
     noise.start();
     audio = { ctx, thumpOsc, hum, body, humFilter, noiseGain, master };
-    fetch(new URL('./engine.mp3', import.meta.url))
+    fetch(new URL('./engine.wav', import.meta.url))
       .then((response) => {
         if (!response.ok) throw new Error('no sample');
         return response.arrayBuffer();
@@ -1469,13 +1549,13 @@ function engineSound(gas) {
       break;
     }
   }
-  const on = soundOn && (state === 'play' || state === 'crash' || state === 'ready');
+  const on = soundOn && !paused && (state === 'play' || state === 'crash' || state === 'ready');
   let rpm = 1500 + frac * 6500;
   if (state === 'play' && gas) rpm += kmh < 1 ? 2500 : 600;
   if (state === 'crash') rpm = 1500;
   rpm = Math.min(rpm, 9500);
   if (audio.sample) {
-    audio.sample.src.playbackRate.setTargetAtTime(0.6 + rpm / 7000, t, 0.06);
+    audio.sample.src.playbackRate.setTargetAtTime(0.35 + rpm * 0.00011, t, 0.06);
     audio.sample.gain.gain.setTargetAtTime(on ? (gas ? 1 : 0.7) : 0, t, 0.08);
     audio.master.gain.setTargetAtTime(0, t, 0.08);
     return;
@@ -1542,6 +1622,14 @@ background:#1259c3;color:#fff;font:700 18px Vazirmatn,Tahoma,sans-serif;text-ali
 .pl-btn.alt{background:#1d2d47}
 .pl-stat{margin:10px 0 0;font-size:15px;line-height:1.7}
 .pl-stat b{color:#ffb400}
+#app .pads{gap:10px}
+#app .pad{width:80px;height:80px;border-radius:50%;border:4px solid #06204f;padding:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;color:#fff;font:800 13px Vazirmatn,Tahoma,sans-serif;letter-spacing:0;line-height:1;text-shadow:0 2px 0 rgba(0,0,0,.45);background:radial-gradient(circle at 50% 26%,#7ccaff,#1c63d6 55%,#0a3a94);box-shadow:0 6px 0 #041737,0 10px 14px rgba(0,0,0,.35),inset 0 3px 0 rgba(255,255,255,.55)}
+#app .pad svg{width:38px;height:38px;filter:drop-shadow(0 2px 0 rgba(0,0,0,.4))}
+#app .pad.gas{border-color:#0b4a17;background:radial-gradient(circle at 50% 26%,#a8f57a,#2fae3a 55%,#16732a);box-shadow:0 6px 0 #083712,0 10px 14px rgba(0,0,0,.35),inset 0 3px 0 rgba(255,255,255,.55)}
+#app .pad.brake{border-color:#5c0a16;background:radial-gradient(circle at 50% 26%,#ffa99b,#e03b3b 55%,#9c1222);box-shadow:0 6px 0 #3a0610,0 10px 14px rgba(0,0,0,.35),inset 0 3px 0 rgba(255,255,255,.55)}
+#app .pad.is-down{transform:translateY(5px);filter:none;box-shadow:0 1px 0 #041737,0 3px 6px rgba(0,0,0,.35),inset 0 3px 0 rgba(255,255,255,.4)}
+.pl-exit{position:absolute;top:calc(max(14px,env(safe-area-inset-top)) + 84px);right:max(14px,env(safe-area-inset-right));width:46px;height:46px;border-radius:50%;border:3px solid #5c0a16;background:radial-gradient(circle at 50% 26%,#ffa99b,#e03b3b 55%,#9c1222);color:#fff;font:800 22px Arial,sans-serif;display:none;align-items:center;justify-content:center;pointer-events:auto;box-shadow:0 4px 0 #3a0610;padding:0}
+.pl-info{position:absolute;left:10px;top:calc(max(14px,env(safe-area-inset-top)) + 64px);font-size:10px;opacity:.7;direction:ltr;text-shadow:0 1px 2px #000;pointer-events:none;max-width:70vw}
 #pl-menu{flex-direction:column;justify-content:space-between;align-items:stretch;background:linear-gradient(to top,rgba(5,12,24,.9),rgba(5,12,24,0) 36%);padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom))}
 .pl-menu-top{text-align:center;pointer-events:none}
 .pl-logo{margin:0;font-size:50px;line-height:1.05;font-weight:800;color:#fff;-webkit-text-stroke:2px #06204f;paint-order:stroke fill;text-shadow:0 4px 0 #06204f}
@@ -1561,6 +1649,10 @@ ui.id = 'polad-ui';
 ui.innerHTML = `
 <div class="pl-flash" id="pl-flash"></div>
 <div class="pl-count" id="pl-count"></div>
+<div class="pl-info" id="pl-info"></div>
+<button class="pl-exit" id="pl-exit" aria-label="خروج">✕</button>
+<div class="pl-panel" id="pl-pause"><div class="pl-card"><h1 class="pl-title" style="font-size:28px">از بازی خارج می‌شوی؟</h1>
+<button class="pl-btn" id="pl-resume">ادامهٔ بازی</button><button class="pl-btn alt" id="pl-leave">خروج به منو</button></div></div>
 <div class="pl-hud" id="pl-hud"><div id="pl-hud-main"></div><small id="pl-hud-sub"></small>
 <div class="pl-bar" id="pl-bar"><i id="pl-bar-fill"></i></div></div>
 <div class="pl-panel" id="pl-menu"><div class="pl-menu-top"><h1 class="pl-logo">فولاد</h1><span>POLAD</span></div>
@@ -1585,6 +1677,23 @@ const hudBarFill = el('pl-bar-fill');
 const menuPanel = el('pl-menu');
 const overPanel = el('pl-over');
 const countEl = el('pl-count');
+const infoEl = el('pl-info');
+const exitBtn = el('pl-exit');
+const pausePanel = el('pl-pause');
+exitBtn.addEventListener('click', () => {
+  paused = true;
+  releaseAll();
+  pausePanel.style.display = 'flex';
+});
+el('pl-resume').addEventListener('click', () => {
+  paused = false;
+  pausePanel.style.display = 'none';
+});
+el('pl-leave').addEventListener('click', () => {
+  paused = false;
+  pausePanel.style.display = 'none';
+  showMenu();
+});
 
 function refreshMenu() {
   const bestDist = Number(store('polad.bestDist')) || 0;
@@ -1618,6 +1727,7 @@ let menuAngle = 0;
 let readyStart = 0;
 let readyT = 0;
 const READY_TIME = 3.6;
+let paused = false;
 let kind = 'obstacle'; // obstacle | race
 let kmh = 0;
 let travel = 0;
@@ -1663,6 +1773,7 @@ function showMenu() {
   hud.style.display = 'none';
   overPanel.style.display = 'none';
   countEl.style.display = 'none';
+  exitBtn.style.display = 'none';
   refreshMenu();
   menuPanel.style.display = 'flex';
 }
@@ -1693,6 +1804,7 @@ function startGame(mode) {
   hudSub.textContent = mode === 'race' ? 'مسابقهٔ سرعت' : 'مسابقهٔ موانع';
   countEl.textContent = '3';
   countEl.style.display = 'flex';
+  exitBtn.style.display = 'flex';
 }
 
 function beginRun() {
@@ -1708,6 +1820,7 @@ function endGame(won) {
   state = 'over';
   hud.style.display = 'none';
   countEl.style.display = 'none';
+  exitBtn.style.display = 'none';
   let title;
   let stat;
   if (kind === 'obstacle') {
@@ -1781,6 +1894,10 @@ function update(dt) {
   }
 
   if (state !== 'menu') travel += (kmh / 3.6) * dt;
+  const curvy = kind === 'race' && state !== 'menu';
+  bendUniforms.uTravel.value = travel;
+  bendUniforms.uAmp.value = curvy ? 1 : 0;
+  bendUniforms.uSlope.value = (trackX(travel + 1) - trackX(travel - 1)) / 2;
   invul = Math.max(0, invul - dt);
 
   const steer = (inp.left ? 1 : 0) - (inp.right ? 1 : 0);
@@ -1788,6 +1905,11 @@ function update(dt) {
   const grip = clamp(kmh / 22, 0, 1);
 
   bikeX = clamp(bikeX - steer * STEER_RATE * grip * dt, -LANE_LIMIT, LANE_LIMIT);
+  if (curvy && state === 'play') {
+    const kappa = (trackX(travel + 4) - 2 * trackX(travel) + trackX(travel - 4)) / 16;
+    const v = kmh / 3.6;
+    bikeX = clamp(bikeX - kappa * v * v * 0.09 * dt, -LANE_LIMIT, LANE_LIMIT);
+  }
   bike.position.x = bikeX;
 
   if (state === 'crash') {
@@ -1894,6 +2016,7 @@ function update(dt) {
   /* camera */
   const fast = clamp(kmh / MAX_KMH, 0, 1);
   const ease = 1 - Math.pow(0.0001, dt);
+  const lookOff = curvy ? trackX(travel + 70) - trackX(travel) - bendUniforms.uSlope.value * 70 : 0;
   let tx;
   let ty;
   let tz;
@@ -1923,7 +2046,7 @@ function update(dt) {
     tx = bikeX * 0.72;
     ty = 2.05 + fast * 0.22;
     tz = 5.4 + fast * 1.1;
-    lx = bikeX * 0.5;
+    lx = bikeX * 0.5 + 0.8 * lookOff;
     ly = 1.0;
     lz = -8 - fast * 6;
   }
@@ -1995,7 +2118,7 @@ showMenu();
 
 renderer.setAnimationLoop(() => {
   const now = performance.now();
-  const dt = Math.min((now - last) / 1000, 0.05);
+  const dt = paused ? 0 : Math.min((now - last) / 1000, 0.05);
   last = now;
 
   update(dt);
