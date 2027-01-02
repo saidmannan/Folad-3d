@@ -72,7 +72,7 @@ const smooth01 = (a, b, x) => {
 };
 function trackX(distance) {
   const r = smooth01(40, 220, distance) * (1 - smooth01(1750, 1950, distance));
-  return r * (36 * Math.sin(distance * TRACK_W1) + 6 * Math.sin(distance * TRACK_W2 + 1.3));
+  return r * (30 * Math.sin(distance * TRACK_W1) + 5 * Math.sin(distance * TRACK_W2 + 1.3));
 }
 
 THREE.Material.prototype.onBeforeCompile = function bendCompile(shader) {
@@ -89,7 +89,7 @@ uniform float uSlope;
 uniform float uAmp;
 float trackX(float s) {
   float r = smoothstep(40.0, 220.0, s) * (1.0 - smoothstep(1750.0, 1950.0, s));
-  return r * (36.0 * sin(s * ${TRACK_W1.toFixed(7)}) + 6.0 * sin(s * ${TRACK_W2.toFixed(7)} + 1.3));
+  return r * (30.0 * sin(s * ${TRACK_W1.toFixed(7)}) + 5.0 * sin(s * ${TRACK_W2.toFixed(7)} + 1.3));
 }
 float bendOffset(float ahead) {
   return uAmp * (trackX(uTravel + ahead) - trackX(uTravel) - uSlope * ahead);
@@ -944,37 +944,37 @@ function buildRider(model, jacketHex = 0x1259c3, helmetHex = 0xf4f6f8) {
   const shoulder = hip.clone().add(O(0, 0.42, -0.34));
   const head = shoulder.clone().add(O(0, 0.16, -0.12));
 
-  group.add(limb(hip, shoulder, 0.1 * u, suit, 1.3, 0.78));
-  group.add(ball(hip, 0.105 * u, pants, [1.15, 0.9, 1]));
-  group.add(limb(shoulder.clone().add(O(0, 0.02, -0.02)), head.clone().add(O(0, -0.07, 0)), 0.04 * u, suit));
+  group.add(limb(hip, shoulder, 0.125 * u, suit, 1.3, 0.8));
+  group.add(ball(hip, 0.12 * u, pants, [1.15, 0.9, 1]));
+  group.add(limb(shoulder.clone().add(O(0, 0.02, -0.02)), head.clone().add(O(0, -0.07, 0)), 0.05 * u, suit));
 
   const shellScale = [0.95, 1.02, 1.2];
-  group.add(ball(head, 0.112 * u, helmet, shellScale));
+  group.add(ball(head, 0.125 * u, helmet, shellScale));
   const visorMesh = new THREE.Mesh(
-    new THREE.SphereGeometry(0.1145 * u, 20, 8, Math.PI * 1.5 - 0.85, 1.7, Math.PI * 0.34, Math.PI * 0.2),
+    new THREE.SphereGeometry(0.1278 * u, 20, 8, Math.PI * 1.5 - 0.85, 1.7, Math.PI * 0.34, Math.PI * 0.2),
     visor
   );
   visorMesh.position.copy(head);
   visorMesh.scale.set(...shellScale);
   group.add(visorMesh);
-  group.add(ball(head.clone().add(O(0, -0.075, -0.075)), 0.05 * u, helmet, [1.1, 0.8, 1]));
+  group.add(ball(head.clone().add(O(0, -0.085, -0.085)), 0.058 * u, helmet, [1.1, 0.8, 1]));
   const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.016 * u, 0.006 * u, 0.22 * u), amber);
-  stripe.position.copy(head).add(O(0, 0.116, -0.01));
+  stripe.position.copy(head).add(O(0, 0.127, -0.01));
   group.add(stripe);
 
   for (const side of [-1, 1]) {
     const sh = shoulder.clone().add(O(side * 0.18, -0.03, 0.02));
     const hand = new THREE.Vector3(side * 0.29 * u, box.min.y + RIDER.barY * size.y, cz + RIDER.barZ * size.z);
     const elbow = ik(sh, hand, 0.29 * u, 0.26 * u, O(side * 0.5, -0.4, 0.25));
-    group.add(ball(sh, 0.05 * u, suit));
-    group.add(limb(sh, elbow, 0.037 * u, suit), limb(elbow, hand, 0.031 * u, suit));
-    group.add(ball(elbow.clone().lerp(hand, 0.85), 0.034 * u, amber, [1, 0.6, 1]));
-    group.add(ball(hand, 0.034 * u, glove, [1, 0.85, 1.3]));
+    group.add(ball(sh, 0.065 * u, suit));
+    group.add(limb(sh, elbow, 0.048 * u, suit), limb(elbow, hand, 0.04 * u, suit));
+    group.add(ball(elbow.clone().lerp(hand, 0.85), 0.043 * u, amber, [1, 0.6, 1]));
+    group.add(ball(hand, 0.045 * u, glove, [1, 0.85, 1.3]));
 
     const hipSide = hip.clone().add(O(side * 0.09, -0.02, 0));
     const foot = new THREE.Vector3(side * 0.2 * u, box.min.y + RIDER.pegY * size.y, cz + RIDER.pegZ * size.z);
     const knee = ik(hipSide, foot, 0.42 * u, 0.42 * u, O(side * 0.15, 0.2, -1));
-    group.add(limb(hipSide, knee, 0.056 * u, pants), limb(knee, foot, 0.045 * u, pants));
+    group.add(limb(hipSide, knee, 0.072 * u, pants), limb(knee, foot, 0.056 * u, pants));
     const boot = new THREE.Mesh(new RoundedBoxGeometry(0.095 * u, 0.1 * u, 0.26 * u, 3, 0.03 * u), glove);
     boot.position.copy(foot).add(O(0, -0.02, -0.05));
     boot.castShadow = true;
@@ -1029,7 +1029,15 @@ function buildWheels(root) {
     const L = maxX - minX;
     const H = maxY - minY;
     const midX = (minX + maxX) / 2;
-    const lowY = minY + 0.022 * H;
+    const endMin = (pick) => {
+      let m = Infinity;
+      for (let i = 0; i < n; i += 1) if (pick(P[i * 3]) && P[i * 3 + 1] < m) m = P[i * 3 + 1];
+      return m;
+    };
+    const isFront = (x) => x < midX - 0.2 * L;
+    const isRear = (x) => x > midX + 0.2 * L;
+    const fMin = endMin(isFront);
+    const rMin = endMin(isRear);
     let fx = 0;
     let fz = 0;
     let fn = 0;
@@ -1037,13 +1045,13 @@ function buildWheels(root) {
     let rz = 0;
     let rn = 0;
     for (let i = 0; i < n; i += 1) {
-      if (P[i * 3 + 1] > lowY) continue;
       const x = P[i * 3];
-      if (x < midX - 0.2 * L) {
+      const y = P[i * 3 + 1];
+      if (isFront(x) && y < fMin + 0.02) {
         fx += x;
         fz += P[i * 3 + 2];
         fn += 1;
-      } else if (x > midX + 0.2 * L) {
+      } else if (isRear(x) && y < rMin + 0.02) {
         rx += x;
         rz += P[i * 3 + 2];
         rn += 1;
@@ -1054,8 +1062,7 @@ function buildWheels(root) {
     const zf = fz / fn;
     const xr = rx / rn;
     const zr = rz / rn;
-    const R = 0.252 * (xr - xf);
-    const yc = minY + R;
+    const R = 0.236 * (xr - xf);
     if (!(R > 0.15 && R < 0.6)) return null;
 
     // weld vertices and find connected pieces
@@ -1112,7 +1119,7 @@ function buildWheels(root) {
     }
 
     const D = 2 * R;
-    const pickTyre = (cx, cz) => {
+    const pickTyre = (cx, cy, cz) => {
       let found = null;
       let bestDist = 0.14;
       for (const b of comps.values()) {
@@ -1120,7 +1127,7 @@ function buildWheels(root) {
         const dy = b[4] - b[1];
         const dz = b[5] - b[2];
         if (dz > 0.22 || dx < 0.8 * D || dx > 1.3 * D || dy < 0.8 * D || dy > 1.3 * D) continue;
-        const dist = Math.hypot((b[0] + b[3]) / 2 - cx, (b[1] + b[4]) / 2 - yc, (b[2] + b[5]) / 2 - cz);
+        const dist = Math.hypot((b[0] + b[3]) / 2 - cx, (b[1] + b[4]) / 2 - cy, (b[2] + b[5]) / 2 - cz);
         if (dist < bestDist) {
           bestDist = dist;
           found = b;
@@ -1131,11 +1138,11 @@ function buildWheels(root) {
 
     const flag = new Uint8Array(triCount);
     const wheels = [
-      { id: 1, name: 'wheelF', cx: xf, cz: zf },
-      { id: 2, name: 'wheelR', cx: xr, cz: zr },
+      { id: 1, name: 'wheelF', cx: xf, cy: fMin + R, cz: zf },
+      { id: 2, name: 'wheelR', cx: xr, cy: rMin + R, cz: zr },
     ];
     for (const w of wheels) {
-      const tyre = pickTyre(w.cx, w.cz);
+      const tyre = pickTyre(w.cx, w.cy, w.cz);
       if (tyre) {
         const lo = [tyre[0] - 0.012, tyre[1] - 0.012, tyre[2] - 0.02];
         const hi = [tyre[3] + 0.012, tyre[4] + 0.012, tyre[5] + 0.02];
@@ -1147,6 +1154,7 @@ function buildWheels(root) {
         }
         for (let t = 0; t < triCount; t += 1) if (inside.has(triRoot[t])) flag[t] = w.id;
         w.cx = (tyre[0] + tyre[3]) / 2;
+        w.cy = (tyre[1] + tyre[4]) / 2;
         w.cz = (tyre[2] + tyre[5]) / 2;
         w.mode = 'pieces';
       } else {
@@ -1157,7 +1165,7 @@ function buildWheels(root) {
           const mx = (P[a * 3] + P[b * 3] + P[c * 3]) / 3;
           const my = (P[a * 3 + 1] + P[b * 3 + 1] + P[c * 3 + 1]) / 3;
           const mz = (P[a * 3 + 2] + P[b * 3 + 2] + P[c * 3 + 2]) / 3;
-          if (Math.hypot(mx - w.cx, my - yc) <= R * 1.04 && Math.abs(mz - w.cz) <= 0.05) flag[t] = w.id;
+          if (Math.hypot(mx - w.cx, my - w.cy) <= R * 1.05 && Math.abs(mz - w.cz) <= 0.055) flag[t] = w.id;
         }
         w.mode = 'radial';
       }
@@ -1229,7 +1237,7 @@ function buildWheels(root) {
           if (name === 'position') {
             for (let i = 0; i < verts.length; i += 1) {
               out[i * 3] -= w.cx;
-              out[i * 3 + 1] -= yc;
+              out[i * 3 + 1] -= w.cy;
               out[i * 3 + 2] -= w.cz;
             }
           }
@@ -1241,7 +1249,7 @@ function buildWheels(root) {
         wheelMesh.frustumCulled = false;
         const pivot = new THREE.Group();
         pivot.name = w.name;
-        pivot.position.set(w.cx, yc, w.cz);
+        pivot.position.set(w.cx, w.cy, w.cz);
         pivot.add(wheelMesh);
         mesh.add(pivot);
       }
@@ -1629,7 +1637,7 @@ background:#1259c3;color:#fff;font:700 18px Vazirmatn,Tahoma,sans-serif;text-ali
 #app .pad.brake{border-color:#5c0a16;background:radial-gradient(circle at 50% 26%,#ffa99b,#e03b3b 55%,#9c1222);box-shadow:0 6px 0 #3a0610,0 10px 14px rgba(0,0,0,.35),inset 0 3px 0 rgba(255,255,255,.55)}
 #app .pad.is-down{transform:translateY(5px);filter:none;box-shadow:0 1px 0 #041737,0 3px 6px rgba(0,0,0,.35),inset 0 3px 0 rgba(255,255,255,.4)}
 .pl-exit{position:absolute;top:calc(max(14px,env(safe-area-inset-top)) + 84px);right:max(14px,env(safe-area-inset-right));width:46px;height:46px;border-radius:50%;border:3px solid #5c0a16;background:radial-gradient(circle at 50% 26%,#ffa99b,#e03b3b 55%,#9c1222);color:#fff;font:800 22px Arial,sans-serif;display:none;align-items:center;justify-content:center;pointer-events:auto;box-shadow:0 4px 0 #3a0610;padding:0}
-.pl-info{position:absolute;left:10px;top:calc(max(14px,env(safe-area-inset-top)) + 64px);font-size:10px;opacity:.7;direction:ltr;text-shadow:0 1px 2px #000;pointer-events:none;max-width:70vw}
+.pl-info{display:none;position:absolute;left:10px;top:calc(max(14px,env(safe-area-inset-top)) + 64px);font-size:10px;opacity:.7;direction:ltr;text-shadow:0 1px 2px #000;pointer-events:none;max-width:70vw}
 #pl-menu{flex-direction:column;justify-content:space-between;align-items:stretch;background:linear-gradient(to top,rgba(5,12,24,.9),rgba(5,12,24,0) 36%);padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom))}
 .pl-menu-top{text-align:center;pointer-events:none}
 .pl-logo{margin:0;font-size:50px;line-height:1.05;font-weight:800;color:#fff;-webkit-text-stroke:2px #06204f;paint-order:stroke fill;text-shadow:0 4px 0 #06204f}
@@ -1679,6 +1687,8 @@ const overPanel = el('pl-over');
 const countEl = el('pl-count');
 const infoEl = el('pl-info');
 const exitBtn = el('pl-exit');
+const padGroups = document.querySelectorAll('.pads');
+const setPads = (on) => padGroups.forEach((g) => { g.style.display = on ? 'flex' : 'none'; });
 const pausePanel = el('pl-pause');
 exitBtn.addEventListener('click', () => {
   paused = true;
@@ -1728,6 +1738,7 @@ let readyStart = 0;
 let readyT = 0;
 const READY_TIME = 3.6;
 let paused = false;
+let heading = 0;
 let kind = 'obstacle'; // obstacle | race
 let kmh = 0;
 let travel = 0;
@@ -1755,6 +1766,7 @@ function resetRun() {
   kmh = 0;
   travel = 0;
   bikeX = 0;
+  heading = 0;
   steerVisual = 0;
   elapsed = 0;
   invul = 0;
@@ -1774,6 +1786,7 @@ function showMenu() {
   overPanel.style.display = 'none';
   countEl.style.display = 'none';
   exitBtn.style.display = 'none';
+  setPads(false);
   refreshMenu();
   menuPanel.style.display = 'flex';
 }
@@ -1805,6 +1818,7 @@ function startGame(mode) {
   countEl.textContent = '3';
   countEl.style.display = 'flex';
   exitBtn.style.display = 'flex';
+  setPads(true);
 }
 
 function beginRun() {
@@ -1904,11 +1918,23 @@ function update(dt) {
   steerVisual += (steer - steerVisual) * Math.min(1, dt * 9);
   const grip = clamp(kmh / 22, 0, 1);
 
-  bikeX = clamp(bikeX - steer * STEER_RATE * grip * dt, -LANE_LIMIT, LANE_LIMIT);
-  if (curvy && state === 'play') {
+  if (!curvy) {
+    heading = 0;
+    bikeX = clamp(bikeX - steer * STEER_RATE * grip * dt, -LANE_LIMIT, LANE_LIMIT);
+  }
+  if (curvy && (state === 'play' || state === 'crash')) {
+    // the road turns under you: without steering the bike runs wide, you must steer through every bend
     const kappa = (trackX(travel + 4) - 2 * trackX(travel) + trackX(travel - 4)) / 16;
     const v = kmh / 3.6;
-    bikeX = clamp(bikeX - kappa * v * v * 0.09 * dt, -LANE_LIMIT, LANE_LIMIT);
+    const target = -steer * Math.asin(clamp(6.5 / Math.max(v, 6.5), 0, 1)) * grip;
+    heading += ((target - heading) * 3 - kappa * v) * dt;
+    heading = clamp(heading, -1, 1);
+    bikeX += v * Math.sin(heading) * dt;
+    if (Math.abs(bikeX) > LANE_LIMIT) {
+      bikeX = clamp(bikeX, -LANE_LIMIT, LANE_LIMIT);
+      heading *= 0.85;
+      kmh = Math.max(0, kmh - 35 * dt);
+    }
   }
   bike.position.x = bikeX;
 
@@ -1918,7 +1944,7 @@ function update(dt) {
     if (crashTime > 0.9) endGame(false);
   } else {
     bikeTilt.rotation.z = steerVisual * 0.26 * grip;
-    bikeTilt.rotation.y = steerVisual * 0.12 * grip;
+    bikeTilt.rotation.y = curvy ? -heading : steerVisual * 0.12 * grip;
     bikeTilt.position.y = Math.sin(travel * 1.6) * 0.015 * grip;
     const accel = (kmh - prevKmh) / Math.max(dt, 0.001);
     pitch += (clamp(accel * 0.0007, -0.06, 0.05) - pitch) * Math.min(1, dt * 6);
@@ -2016,7 +2042,7 @@ function update(dt) {
   /* camera */
   const fast = clamp(kmh / MAX_KMH, 0, 1);
   const ease = 1 - Math.pow(0.0001, dt);
-  const lookOff = curvy ? trackX(travel + 70) - trackX(travel) - bendUniforms.uSlope.value * 70 : 0;
+  const roadOff = (a) => (curvy ? trackX(travel + a) - trackX(travel) - bendUniforms.uSlope.value * a : 0);
   let tx;
   let ty;
   let tz;
@@ -2046,7 +2072,7 @@ function update(dt) {
     tx = bikeX * 0.72;
     ty = 2.05 + fast * 0.22;
     tz = 5.4 + fast * 1.1;
-    lx = bikeX * 0.5 + 0.8 * lookOff;
+    lx = bikeX * 0.5 + roadOff(8 + fast * 6) + 0.3 * roadOff(40);
     ly = 1.0;
     lz = -8 - fast * 6;
   }
